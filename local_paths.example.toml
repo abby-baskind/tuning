@@ -1,0 +1,11 @@
+# Copy this file to local_paths.toml and edit only the private copy.
+# local_paths.toml is ignored by Git. Paths may point to an external SSD.
+
+[paths]
+optimization_root = "/Users/your-name/Desktop/Optimization"
+cost_root = "/Users/your-name/Desktop/COST_FILES"
+skill_root = "/Users/your-name/Desktop/SKILL"
+data_root = "/Users/your-name/Desktop/Data"
+roms_docs_root = "/Users/your-name/Desktop/ROMS-Core-Docs"
+lhs_root = "/Users/your-name/Desktop/LHS"
+python_environment = "/Users/your-name/opt/anaconda3/envs/my_env"

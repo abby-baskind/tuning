@@ -15,16 +15,17 @@ against those local archives.
 
 | Workflow | Entry point | Supporting files |
 |---|---|---|
-| Multi-objective biological tuning | `CandidateParameterSetsBio_MultiObjectiveTPE.ipynb` | `candidate_parameter_utils.py`, `parameter_priors.csv`, `MULTIOBJECTIVE_TPE_GUIDE.md` |
-| Canonical biological objective audit | `canonical_mo_bio.py` | `canonical_mo_bio_components.csv`, `CANONICAL_MO_BIO_GUIDE.md` |
-| Canonical multi-objective biological tuning | `CandidateParameterSetsBio_Canonical.ipynb` | `canonical_mo_bio.py`, `canonical_plotting.py`, `candidate_parameter_utils.py`, `canonical_parameter_priors_nit.csv` |
-| Canonical nitrogen GP tuning | `CandidateParameterSetsBio_Canonical_GP.ipynb` | `canonical_gp_rescue.py`, `GP_CANONICAL_RESCUE_GUIDE.md`, shared canonical archive |
-| Constrained physical tuning | `CandidateParameterSetsPhysical.ipynb` | `physical_candidate_utils.py`, `physical_tuning_spec.toml`, `PHYSICAL_TUNING_GUIDE.md` |
-| Cost calculation | `cost_function_v2.ipynb` | `run_cost_batch.sh`, `cost_runs.csv`, `cost_analysis_history.csv` |
-| Multi-year model skill | `OPTUNA_66_skill_analysis.ipynb` | `model_skill_metrics.py`, `skill_priority_weights.csv` |
-| Parameter analysis | `ParameterAnalysis.ipynb` | Historical run and cost inputs |
+| Multi-objective biological tuning | `notebooks/tuning/CandidateParameterSetsBio_MultiObjectiveTPE.ipynb` | `roms_tuning/candidate_parameter_utils.py`, `config/parameter_priors.csv`, `docs/MULTIOBJECTIVE_TPE_GUIDE.md` |
+| Canonical biological objective audit | `scripts/canonical_mo_bio.py` | `config/canonical_mo_bio_components.csv`, `docs/CANONICAL_MO_BIO_GUIDE.md` |
+| Canonical multi-objective biological tuning | `notebooks/tuning/CandidateParameterSetsBio_Canonical.ipynb` | `roms_tuning/canonical_mo_bio.py`, `config/canonical_parameter_priors_nit.csv` |
+| Canonical nitrogen GP tuning | `notebooks/tuning/CandidateParameterSetsBio_Canonical_GP.ipynb` | `roms_tuning/canonical_gp_rescue.py`, `docs/GP_CANONICAL_RESCUE_GUIDE.md` |
+| Constrained physical tuning | `notebooks/tuning/CandidateParameterSetsPhysical.ipynb` | `roms_tuning/physical_candidate_utils.py`, `config/physical_tuning_spec.toml` |
+| Cost calculation | `notebooks/evaluation/cost_function_v2.ipynb` | `scripts/run_cost_batch.sh`, `config/cost_runs.csv`, `records/cost_analysis_history.csv` |
+| Multi-year model skill | `notebooks/evaluation/OPTUNA_66_skill_analysis.ipynb` | `roms_tuning/model_skill_metrics.py`, `config/skill_priority_weights.csv` |
+| Parameter analysis | `notebooks/evaluation/ParameterAnalysis.ipynb` | Historical run and cost inputs |
 
-`CandidateParameterSets.ipynb` and `CandidateParameterSetsBio.ipynb` are the
+`notebooks/legacy/CandidateParameterSets.ipynb` and
+`notebooks/legacy/CandidateParameterSetsBio.ipynb` are the
 earlier candidate-generation workflows retained for continuity with existing
 studies.
 
@@ -48,14 +49,14 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-Several notebooks start with machine-specific default paths. Review their
-control cells before running them. The multi-objective workflow also supports
-the `ROMS_OPT_DIR` and `ROMS_COST_DIR` environment variables; see its guide for
-details.
+Copy `local_paths.example.toml` to the Git-ignored `local_paths.toml`, then edit
+that one private file for this computer. All active workflows use it. The
+environment variables documented in `docs/LOCAL_PATHS_GUIDE.md` remain useful
+for temporary overrides.
 
 ## Multi-year model skill
 
-`model_skill_metrics.py` calculates annual and observation-weighted pooled
+`roms_tuning/model_skill_metrics.py` calculates annual and observation-weighted pooled
 Jolliff target statistics, normalized Taylor statistics, dimensional RMSE, and
 dimensional and observation-SD-normalized MAE, and Ward normalized-MSE cost
 from the collocated pairs in cost-summary NetCDF
@@ -66,13 +67,13 @@ excluded by default; CHRP nutrients are included whenever observations exist.
 Run the current Optuna 66 analysis with:
 
 ```bash
-python model_skill_metrics.py --run OPTUNA_66 --years 2005 2006
+python scripts/model_skill_metrics.py --run OPTUNA_66 --years 2005 2006
 ```
 
 The default outputs are written below
-`/Users/akbaskind/Desktop/SKILL/<run>/<year-range>/`. Existing outputs require
+the configured `skill_root/<run>/<year-range>/`. Existing outputs require
 the explicit `--overwrite` option. Component priorities default to one and can
-be changed in `skill_priority_weights.csv`; each output directory retains a
+be changed in `config/skill_priority_weights.csv`; each output directory retains a
 copy of the weights actually applied. The companion notebook provides an
 interactive view without duplicating the calculation logic.
 
@@ -82,7 +83,7 @@ interactive view without duplicating the calculation logic.
 2. Run the fast regression tests:
 
    ```bash
-   python -m unittest discover -v
+   python -m unittest discover -s tests -v
    ```
 
 3. Choose the biological or physical workflow from the table above.
@@ -96,10 +97,12 @@ from user-maintained scientific decisions and provenance.
 
 ## Repository conventions
 
-- Scientific choices belong in `parameter_priors.csv`,
-  `physical_tuning_spec.toml`, or clearly marked notebook controls.
+- Scientific choices belong in `config/` or clearly marked notebook controls.
 - Reusable parsing, validation, provenance, and candidate mechanics belong in
-  the Python helper modules.
+  `roms_tuning/`.
+- Machine-specific paths belong only in the private `local_paths.toml`.
+- Command-line entry points belong in `scripts/`; detailed usage belongs in
+  `docs/`.
 - Generated notebooks, batch logs, caches, databases, and large model outputs
   do not belong in Git.
 - Changes to a helper module should include or update its corresponding
@@ -107,10 +110,14 @@ from user-maintained scientific decisions and provenance.
 
 ## Documentation
 
-- [Multi-objective biological tuning guide](MULTIOBJECTIVE_TPE_GUIDE.md)
-- [Canonical MO-BIO audit and study guide](CANONICAL_MO_BIO_GUIDE.md)
-- [Canonical GP rescue guide](GP_CANONICAL_RESCUE_GUIDE.md)
-- [Physical tuning guide](PHYSICAL_TUNING_GUIDE.md)
+- [Local paths and SSD migration](docs/LOCAL_PATHS_GUIDE.md)
+- [Repository layout](docs/REPOSITORY_LAYOUT.md)
+- [Multi-objective biological tuning guide](docs/MULTIOBJECTIVE_TPE_GUIDE.md)
+- [Canonical MO-BIO audit and study guide](docs/CANONICAL_MO_BIO_GUIDE.md)
+- [Canonical GP guide](docs/GP_CANONICAL_RESCUE_GUIDE.md)
+- [Physical tuning guide](docs/PHYSICAL_TUNING_GUIDE.md)
+- [Independent-validation guide](docs/INDEPENDENT_VALIDATION_GUIDE.md)
+- [First nitrogen-batch recovery checkpoint](docs/FIRST_NIT_BATCH_RECOVERY.md)
 
 ## Status
 

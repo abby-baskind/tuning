@@ -16,12 +16,15 @@ __pycache__/
 .coverage
 htmlcov/
 
+# Private machine-specific path configuration. Commit only the example file.
+/local_paths.toml
+
 # Jupyter's automatically generated notebook checkpoints
 .ipynb_checkpoints/
 
-# Notebooks are private by default. Public workflow notebooks must be named
-# explicitly here so a scratch or data-heavy notebook cannot be pushed by
-# accident. The first five entries are already in the public Git history.
+# Notebooks are private by default. Public workflow and recovery notebooks are
+# explicitly allowlisted so scratch or data-heavy notebooks cannot be added by
+# accident. The basename rules remain valid after organization into subfolders.
 *.ipynb
 !CandidateParameterSets.ipynb
 !CandidateParameterSetsBio.ipynb
