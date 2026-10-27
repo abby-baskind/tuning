@@ -7,8 +7,8 @@ rrb1,float,reserve,reserve,unknown,unknown,medium,linear,,0.2,0.4,,,,Decide whet
 rrb2,float,reserve,reserve,unknown,unknown,medium,linear,,0.2,0.4,,,,Decide whether this parameter is scientifically relevant,Active in reference notebook; not automatically endorsed
 rrg1,float,reserve,reserve,unknown,unknown,medium,linear,,0.1,0.3,,,,Decide whether this parameter is scientifically relevant,Active in reference notebook; not automatically endorsed
 rrg2,float,reserve,reserve,unknown,unknown,medium,linear,,0.1,0.3,,,,Decide whether this parameter is scientifically relevant,Active in reference notebook; not automatically endorsed
-beta1,float,active,active,unknown,unknown,unknown,linear,,0.3,0.6,,,Range based on literature review: https://docs.google.com/spreadsheets/d/1OR282RDmb8W7CVVoeFP3XP6ODTJrmAyC4qz8AQfh34M/edit?gid=0#gid=0,,Active in reference notebook; not automatically endorsed
-beta2,float,active,active,unknown,unknown,unknown,linear,,0.3,0.6,,,Range based on literature review: https://docs.google.com/spreadsheets/d/1OR282RDmb8W7CVVoeFP3XP6ODTJrmAyC4qz8AQfh34M/edit?gid=0#gid=0,,Active in reference notebook; not automatically endorsed
+beta1,float,active,active,unknown,unknown,unknown,linear,,0.5,1.5,,,Range based on literature review: https://docs.google.com/spreadsheets/d/1OR282RDmb8W7CVVoeFP3XP6ODTJrmAyC4qz8AQfh34M/edit?gid=0#gid=0,,Active in reference notebook; not automatically endorsed
+beta2,float,active,active,unknown,unknown,unknown,linear,,0.3,1.0,,,Range based on literature review: https://docs.google.com/spreadsheets/d/1OR282RDmb8W7CVVoeFP3XP6ODTJrmAyC4qz8AQfh34M/edit?gid=0#gid=0,,Active in reference notebook; not automatically endorsed
 akz1,float,active,active,unknown,unknown,unknown,linear,,0.5,2.0,,,Range based on literature review: https://docs.google.com/spreadsheets/d/1OR282RDmb8W7CVVoeFP3XP6ODTJrmAyC4qz8AQfh34M/edit?gid=0#gid=0,Decide whether this parameter is scientifically relevant,
 akz2,float,active,active,unknown,unknown,unknown,linear,,0.5,2.0,,,Range based on literature review: https://docs.google.com/spreadsheets/d/1OR282RDmb8W7CVVoeFP3XP6ODTJrmAyC4qz8AQfh34M/edit?gid=0#gid=0,Decide whether this parameter is scientifically relevant,
 amaxs1,float,fixed,fixed,unknown,unknown,unknown,linear,,,,0.1,,,,Dave and I agree this consistently gets adequate results
@@ -21,7 +21,7 @@ bgamma3,float,fixed,fixed,unknown,unknown,unknown,linear,,0.05,0.25,0.15,,Feng 2
 bgamma4,float,active,fixed,unknown,unknown,unknown,linear,,0.05,0.25,0.15,,Feng 2015,,Results have kind of been good in a lot of places so might as well reduce dimensionality and use a literature vaue
 bgamma5,float,active,active,unknown,unknown,unknown,linear,,0.15,0.4,,,,,
 bgamma5s,float,active,fixed,unknown,unknown,unknown,linear,,0.05,0.2,0.15,,,,
-bgamma6,float,active,active,unknown,unknown,unknown,linear,,0.01,0.1,,,,,
+bgamma6,float,active,active,unknown,unknown,unknown,linear,,0.005,0.15,,,,,
 bgamma7,float,fixed,fixed,unknown,unknown,unknown,linear,,,,0.27,,Values appear to converge to around 0.25-0.29 from archived runs. Though this disagrees with literature values of 0.05,,
 wsd,float,active,active,unknown,unknown,unknown,linear,,2.0,5.0,,,,Decide whether this parameter is scientifically relevant,Active in reference notebook; not automatically endorsed
 wsp,float,fixed,fixed,unknown,unknown,unknown,linear,,,,0.1,,Feng 2015,Decide whether this parameter is scientifically relevant,

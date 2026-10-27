@@ -18,6 +18,7 @@ against those local archives.
 | Multi-objective biological tuning | `CandidateParameterSetsBio_MultiObjectiveTPE.ipynb` | `candidate_parameter_utils.py`, `parameter_priors.csv`, `MULTIOBJECTIVE_TPE_GUIDE.md` |
 | Canonical biological objective audit | `canonical_mo_bio.py` | `canonical_mo_bio_components.csv`, `CANONICAL_MO_BIO_GUIDE.md` |
 | Canonical multi-objective biological tuning | `CandidateParameterSetsBio_Canonical.ipynb` | `canonical_mo_bio.py`, `canonical_plotting.py`, `candidate_parameter_utils.py`, `canonical_parameter_priors.csv` |
+| Canonical GP rescue tuning | `CandidateParameterSetsBio_Canonical_GP.ipynb` | `canonical_gp_rescue.py`, `GP_CANONICAL_RESCUE_GUIDE.md`, shared canonical v2 archive |
 | Constrained physical tuning | `CandidateParameterSetsPhysical.ipynb` | `physical_candidate_utils.py`, `physical_tuning_spec.toml`, `PHYSICAL_TUNING_GUIDE.md` |
 | Cost calculation | `cost_function_v2.ipynb` | `run_cost_batch.sh`, `cost_runs.csv`, `cost_analysis_history.csv` |
 | Multi-year model skill | `OPTUNA_66_skill_analysis.ipynb` | `model_skill_metrics.py`, `skill_priority_weights.csv` |
@@ -56,7 +57,8 @@ details.
 
 `model_skill_metrics.py` calculates annual and observation-weighted pooled
 Jolliff target statistics, normalized Taylor statistics, dimensional RMSE, and
-Ward normalized-MSE cost from the collocated pairs in cost-summary NetCDF
+dimensional and observation-SD-normalized MAE, and Ward normalized-MSE cost
+from the collocated pairs in cost-summary NetCDF
 files. It also creates target and Taylor diagrams plus collocated time-series
 and residual diagnostics. Primary production and benthic variables are
 excluded by default; CHRP nutrients are included whenever observations exist.
@@ -107,6 +109,7 @@ from user-maintained scientific decisions and provenance.
 
 - [Multi-objective biological tuning guide](MULTIOBJECTIVE_TPE_GUIDE.md)
 - [Canonical MO-BIO audit and study guide](CANONICAL_MO_BIO_GUIDE.md)
+- [Canonical GP rescue guide](GP_CANONICAL_RESCUE_GUIDE.md)
 - [Physical tuning guide](PHYSICAL_TUNING_GUIDE.md)
 
 ## Status

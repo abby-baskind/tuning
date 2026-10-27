@@ -577,28 +577,42 @@ def calculate_stratification_metrics(
         "modeled_mean": np.nan,
         "bias": np.nan,
         "rmse": np.nan,
+        "rmse_centered": np.nan,
+        "rmse_centered_star": np.nan,
+        "signed_centered_rmse_star": np.nan,
         "correlation": np.nan,
         "observed_std": np.nan,
+        "modeled_std": np.nan,
         "ward_cost": np.nan,
         "status": "insufficient_pairs",
     }
     if count == 0:
         return output
     residual = modeled - observed
+    modeled_std = float(np.std(modeled))
     observed_std = float(np.std(observed))
+    centered_residual = (modeled - np.mean(modeled)) - (observed - np.mean(observed))
+    rmse_centered = float(np.sqrt(np.mean(centered_residual**2)))
     output.update(
         {
             "observed_mean": float(np.mean(observed)),
             "modeled_mean": float(np.mean(modeled)),
             "bias": float(np.mean(residual)),
             "rmse": float(np.sqrt(np.mean(residual**2))),
+            "rmse_centered": rmse_centered,
             "observed_std": observed_std,
+            "modeled_std": modeled_std,
         }
     )
     if count >= 2 and np.std(modeled) > 0 and observed_std > 0:
         output["correlation"] = float(np.corrcoef(modeled, observed)[0, 1])
     if observed_std > 0:
         output["ward_cost"] = float(np.mean(residual**2) / observed_std**2)
+        output["rmse_centered_star"] = rmse_centered / observed_std
+        output["signed_centered_rmse_star"] = (
+            output["rmse_centered_star"]
+            * (1.0 if modeled_std >= observed_std else -1.0)
+        )
     else:
         output["status"] = "nonpositive_observation_std"
         return output

@@ -12,6 +12,8 @@ class ModelSkillMetricTests(unittest.TestCase):
         result = calculate_skill(obs, obs)
         self.assertEqual(result["n"], 4)
         self.assertAlmostEqual(result["bias_star"], 0.0)
+        self.assertAlmostEqual(result["mae"], 0.0)
+        self.assertAlmostEqual(result["mae_star"], 0.0)
         self.assertAlmostEqual(result["rmse"], 0.0)
         self.assertAlmostEqual(result["rmse_star"], 0.0)
         self.assertAlmostEqual(result["rmse_centered_star"], 0.0)
@@ -36,6 +38,16 @@ class ModelSkillMetricTests(unittest.TestCase):
         rhs = result["bias_star"] ** 2 + result["rmse_centered_star"] ** 2
         self.assertAlmostEqual(lhs, rhs, places=12)
         self.assertAlmostEqual(result["ward_cost"], lhs, places=12)
+
+    def test_mae_and_normalized_mae(self):
+        obs = np.array([0.0, 2.0, 4.0, 6.0])
+        model = np.array([1.0, 0.0, 7.0, 6.0])
+        result = calculate_skill(model, obs)
+        expected_mae = (1.0 + 2.0 + 3.0 + 0.0) / 4.0
+        self.assertAlmostEqual(result["mae"], expected_mae)
+        self.assertAlmostEqual(
+            result["mae_star"], expected_mae / np.std(obs, ddof=0)
+        )
 
     def test_joint_finite_mask(self):
         model, obs = pairwise_finite(

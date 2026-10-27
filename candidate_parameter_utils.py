@@ -2664,6 +2664,7 @@ def create_or_load_multiobjective_study(
     seed: int,
     n_startup_trials: int,
     multivariate: bool,
+    constant_liar: bool = False,
     historical_numeric_import_policy: str | None = None,
     load_if_exists: bool = True,
 ) -> Any:
@@ -2679,6 +2680,7 @@ def create_or_load_multiobjective_study(
     sampler = optuna.samplers.TPESampler(
         n_startup_trials=n_startup_trials,
         multivariate=multivariate,
+        constant_liar=constant_liar,
         seed=seed,
     )
     study = optuna.create_study(
@@ -2753,6 +2755,8 @@ def import_historical_multiobjective_trials(
     station_date_column: str = "Station Run Date",
     previous_optimizer_prefix: str = "OPTUNA_",
     numeric_import_policy: str = "candidate_bounds",
+    origin_prefixes: Mapping[str, str] | None = None,
+    trial_user_attr_columns: Sequence[str] = (),
 ) -> pd.DataFrame:
     """Add eligible archive rows as two-objective completed trials.
 
@@ -2824,29 +2828,48 @@ def import_historical_multiobjective_trials(
             station_date_text = (
                 pd.Timestamp(station_date).date().isoformat() if pd.notna(station_date) else None
             )
-            origin = (
-                "Previous optimizer"
-                if run_name.startswith(previous_optimizer_prefix)
-                else "Historical archive"
+            prefixes = dict(origin_prefixes or {})
+            if not prefixes and previous_optimizer_prefix:
+                prefixes[previous_optimizer_prefix] = "Previous optimizer"
+            origin = next(
+                (
+                    label
+                    for prefix, label in sorted(
+                        prefixes.items(), key=lambda item: len(item[0]), reverse=True
+                    )
+                    if run_name.startswith(prefix)
+                ),
+                "Historical archive",
             )
             model_year = pd.to_numeric(
                 pd.Series([row.get("dstart_year")]), errors="coerce"
             ).iloc[0]
+            user_attrs = {
+                "Run Name": run_name,
+                "Actual Run Name": run_name,
+                "Origin": origin,
+                "Objective Version": objective_version,
+                "Station Run Date": station_date_text,
+                "Station Date Is Fallback": bool(row.get("Station Date Is Fallback", pd.isna(station_date))),
+                "Model Year": int(model_year) if np.isfinite(model_year) else None,
+                "Imported UTC": imported_utc,
+            }
+            for column in trial_user_attr_columns:
+                value = row.get(column)
+                if pd.isna(value):
+                    user_attrs[str(column)] = None
+                elif isinstance(value, (np.integer, np.floating)):
+                    user_attrs[str(column)] = value.item()
+                elif isinstance(value, pd.Timestamp):
+                    user_attrs[str(column)] = value.isoformat()
+                else:
+                    user_attrs[str(column)] = value
             trial = optuna.trial.create_trial(
                 params=params,
                 distributions=distributions,
                 values=[float(row[objective_columns[0]]), float(row[objective_columns[1]])],
                 state=optuna.trial.TrialState.COMPLETE,
-                user_attrs={
-                    "Run Name": run_name,
-                    "Actual Run Name": run_name,
-                    "Origin": origin,
-                    "Objective Version": objective_version,
-                    "Station Run Date": station_date_text,
-                    "Station Date Is Fallback": bool(row.get("Station Date Is Fallback", pd.isna(station_date))),
-                    "Model Year": int(model_year) if np.isfinite(model_year) else None,
-                    "Imported UTC": imported_utc,
-                },
+                user_attrs=user_attrs,
             )
             study.add_trial(trial)
             existing_names.add(run_name)
@@ -2872,6 +2895,7 @@ def ask_candidate_trials(
     objective_version: str,
     run_name_suffix: str = "",
     trial_user_attrs: Mapping[str, Any] | None = None,
+    origin: str = "Multi-objective TPE",
 ) -> pd.DataFrame:
     """Create explicit RUNNING trials and return their proposed parameters."""
 
@@ -2887,7 +2911,7 @@ def ask_candidate_trials(
         trial = study.ask()
         run_name = f"{run_name_prefix}{trial.number}{run_name_suffix}"
         trial.set_user_attr("Run Name", run_name)
-        trial.set_user_attr("Origin", "Multi-objective TPE")
+        trial.set_user_attr("Origin", origin)
         trial.set_user_attr("Objective Version", objective_version)
         for key, value in (trial_user_attrs or {}).items():
             trial.set_user_attr(str(key), value)
@@ -2917,6 +2941,7 @@ def build_complete_candidate_summary(
     fixed_values: Mapping[str, Any],
     priors: pd.DataFrame,
     candidate_metadata: Mapping[str, Any] | None = None,
+    origin: str = "Multi-objective TPE",
 ) -> pd.DataFrame:
     """Add complete resolved-input and study provenance to a candidate batch.
 
@@ -2951,7 +2976,7 @@ def build_complete_candidate_summary(
     metadata = {
         "Study Name": study_name,
         "Trial State": "RUNNING",
-        "Origin": "Multi-objective TPE",
+        "Origin": origin,
         "Generated UTC": generated_utc,
         "Objective Version": objective_version,
         "Search Space Fingerprint": search_space_fingerprint,

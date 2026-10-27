@@ -27,6 +27,7 @@ htmlcov/
 !CandidateParameterSetsBio.ipynb
 !CandidateParameterSetsBio_MultiObjectiveTPE.ipynb
 !CandidateParameterSetsBio_Canonical.ipynb
+!CandidateParameterSetsBio_Canonical_GP.ipynb
 !CandidateParameterSetsPhysical.ipynb
 !ParameterAnalysis.ipynb
 !cost_function_v2.ipynb

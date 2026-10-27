@@ -2,7 +2,7 @@
 netCDF4
 gsw
 numpy
-optuna
+optuna>=4.9,<4.10
 pandas
 scikit-learn
 xarray

@@ -36,6 +36,7 @@ def _heatmap(
     colorbar_label: str,
     cmap: str = "viridis",
     fmt: str | None = None,
+    annotation_values: pd.DataFrame | None = None,
 ) -> None:
     matrix = values.to_numpy(dtype=float)
     image = ax.imshow(matrix, aspect="auto", interpolation="nearest", cmap=cmap)
@@ -45,8 +46,9 @@ def _heatmap(
     colorbar = ax.figure.colorbar(image, ax=ax, shrink=0.82)
     colorbar.set_label(colorbar_label)
     if fmt and matrix.size <= 300:
+        annotations = annotation_values.to_numpy(dtype=float) if annotation_values is not None else matrix
         for row, column in np.argwhere(np.isfinite(matrix)):
-            ax.text(column, row, format(matrix[row, column], fmt), ha="center", va="center", fontsize=7)
+            ax.text(column, row, format(annotations[row, column], fmt), ha="center", va="center", fontsize=7)
 
 
 def plot_pareto_fronts(
@@ -92,6 +94,85 @@ def plot_pareto_fronts(
     ax.grid(alpha=0.25, linestyle="--")
     ax.legend(fontsize=9)
     _finish(fig, output)
+
+
+def objective_distributions(
+    archive: pd.DataFrame,
+    objective_columns: Sequence[str],
+    *,
+    output: Path | None = None,
+) -> None:
+    """Plot distributions of the completed canonical objectives."""
+
+    data = archive[list(objective_columns)].apply(pd.to_numeric, errors="coerce").dropna()
+    if data.empty:
+        return
+    fig, axes = plt.subplots(1, len(objective_columns), figsize=(12, 5), squeeze=False)
+    for axis, column in zip(axes[0], objective_columns):
+        values = data[column].to_numpy(dtype=float)
+        violin = axis.violinplot(values, positions=[1], showextrema=False, showmedians=True)
+        for body in violin["bodies"]:
+            body.set_facecolor("#4C78A8")
+            body.set_edgecolor("#1F3B5C")
+            body.set_alpha(0.75)
+        violin["cmedians"].set_color("black")
+        jitter = np.linspace(-0.055, 0.055, len(values)) if len(values) > 1 else np.array([0.0])
+        axis.scatter(1 + jitter, values, color="black", alpha=0.35, s=16, zorder=3)
+        axis.set_xticks([1], [column])
+        axis.set_ylabel("Objective value")
+        axis.set_title(f"{column} distribution")
+        axis.grid(axis="y", alpha=0.25)
+    fig.suptitle(f"Completed canonical objective distributions (n={len(data)})")
+    _finish(fig, output)
+
+
+def objective_heatmap(
+    archive: pd.DataFrame,
+    objective_columns: Sequence[str],
+    *,
+    selection: str = "best_by_pareto_rank",
+    near_rank: int = 3,
+    maximum_runs: int = 45,
+    output: Path | None = None,
+) -> pd.DataFrame:
+    """Plot a ranked heatmap of objective values for leading completed runs."""
+
+    required = [*objective_columns, "Pareto Rank", "Normalized Ideal Distance", "Run Name"]
+    data = archive.loc[:, required].copy()
+    for column in [*objective_columns, "Pareto Rank", "Normalized Ideal Distance"]:
+        data[column] = pd.to_numeric(data[column], errors="coerce")
+    data = data.dropna(subset=[*objective_columns, "Pareto Rank", "Normalized Ideal Distance"])
+    if data.empty:
+        return data
+    if selection == "near_pareto":
+        data = data.loc[data["Pareto Rank"].le(near_rank)]
+    elif selection in {"top_third", "best_by_pareto_rank"}:
+        data = data.sort_values(["Pareto Rank", "Normalized Ideal Distance"])
+        data = data.head(max(1, int(np.ceil(len(data) / 3))))
+    elif selection != "all":
+        raise ValueError("selection must be 'best_by_pareto_rank', 'near_pareto', or 'all'")
+    data = data.sort_values(["Pareto Rank", "Normalized Ideal Distance", objective_columns[0]])
+    if maximum_runs > 0:
+        data = data.head(maximum_runs)
+
+    annotation_matrix = data[list(objective_columns) + ["Normalized Ideal Distance"]].copy()
+    matrix = annotation_matrix.copy()
+    for column in matrix.columns:
+        low, high = pd.to_numeric(archive[column], errors="coerce").min(), pd.to_numeric(archive[column], errors="coerce").max()
+        matrix[column] = (matrix[column] - low) / (high - low) if high > low else 0.0
+    matrix.columns = [*objective_columns, "Normalized ideal distance"]
+    matrix.index = [f"R{int(rank)} | {name}" for rank, name in zip(data["Pareto Rank"], data["Run Name"])]
+
+    fig, ax = plt.subplots(figsize=(11, max(5, 0.32 * len(matrix))))
+    _heatmap(
+        ax, matrix,
+        title=f"Canonical objective heatmap ({selection.replace('_', ' ')})",
+        colorbar_label="Relative value within archive (lower is better)",
+        cmap="viridis_r", fmt=".2f",
+        annotation_values=annotation_matrix,
+    )
+    _finish(fig, output)
+    return data
 
 
 def plot_model_year_context(
@@ -547,10 +628,92 @@ def _hypervolume_2d(points: np.ndarray, reference: np.ndarray) -> float:
     return float(area)
 
 
+def _pareto_ranks_2d(points: np.ndarray) -> np.ndarray:
+    """Return non-domination ranks for finite two-objective minimization points."""
+
+    ranks = np.full(len(points), -1, dtype=int)
+    remaining = list(range(len(points)))
+    rank = 0
+    while remaining:
+        front = []
+        for index in remaining:
+            candidate = points[index]
+            dominated = any(
+                np.all(points[other] <= candidate) and np.any(points[other] < candidate)
+                for other in remaining if other != index
+            )
+            if not dominated:
+                front.append(index)
+        ranks[front] = rank
+        remaining = [index for index in remaining if index not in set(front)]
+        rank += 1
+    return ranks
+
+
+def pareto_front_evolution(
+    study: Any,
+    objective_columns: Sequence[str],
+    *,
+    maximum_rank: int = 3,
+    output: Path | None = None,
+) -> pd.DataFrame:
+    """Plot cumulative Pareto and near-Pareto fronts at study checkpoints."""
+
+    try:
+        import optuna
+    except ImportError:
+        return pd.DataFrame()
+    complete = [
+        trial for trial in sorted(study.trials, key=lambda trial: trial.number)
+        if trial.state == optuna.trial.TrialState.COMPLETE
+        and trial.values is not None and len(trial.values) >= 2
+        and np.isfinite(trial.values[:2]).all()
+    ]
+    if not complete:
+        return pd.DataFrame()
+    values = np.array([trial.values[:2] for trial in complete], dtype=float)
+    checkpoint_indices = np.unique(np.linspace(0, len(complete) - 1, min(6, len(complete)), dtype=int))
+    figure, axes = plt.subplots(2, 3, figsize=(16, 9), sharex=True, sharey=True)
+    axes = axes.ravel()
+    colors = ["crimson", "darkorange", "goldenrod", "seagreen"]
+    records = []
+    for panel, checkpoint in enumerate(checkpoint_indices):
+        axis = axes[panel]
+        observed = values[: checkpoint + 1]
+        ranks = _pareto_ranks_2d(observed)
+        axis.scatter(observed[:, 0], observed[:, 1], color="lightgray", s=18, alpha=0.45)
+        for rank in range(maximum_rank + 1):
+            front = observed[ranks == rank]
+            if len(front) == 0:
+                continue
+            front = front[np.argsort(front[:, 0])]
+            axis.plot(
+                front[:, 0], front[:, 1], marker="o",
+                linestyle="-" if rank == 0 else "--",
+                color=colors[rank % len(colors)],
+                linewidth=2.0 if rank == 0 else 1.1,
+                markersize=4,
+                label="Pareto" if rank == 0 else f"Rank {rank}",
+            )
+        trial_number = complete[checkpoint].number
+        axis.set_title(f"Through trial {trial_number} (n={checkpoint + 1})")
+        axis.grid(alpha=0.2)
+        records.append({"Trial Number": trial_number, "Completed Trials": checkpoint + 1})
+    for axis in axes[len(checkpoint_indices):]:
+        axis.set_visible(False)
+    axes[0].legend(fontsize=8)
+    figure.supxlabel(f"{objective_columns[0]} (lower is better)")
+    figure.supylabel(f"{objective_columns[1]} (lower is better)")
+    figure.suptitle("Cumulative Pareto and near-Pareto front evolution")
+    _finish(figure, output)
+    return pd.DataFrame(records)
+
+
 def optimization_progress(
     study: Any,
     objective_columns: Sequence[str],
     *,
+    reference_point: Sequence[float] | None = None,
     output_directory: Path | None = None,
 ) -> pd.DataFrame:
     """Plot trial states, cumulative best objectives, and 2-D hypervolume."""
@@ -579,8 +742,14 @@ def optimization_progress(
         return pd.DataFrame()
     complete.sort(key=lambda trial: trial.number)
     values = np.array([trial.values[:2] for trial in complete], dtype=float)
-    reference = np.nanmax(values, axis=0) * 1.05
-    reference = np.where(reference > np.nanmax(values, axis=0), reference, np.nanmax(values, axis=0) + 1.0)
+    maximum = np.nanmax(values, axis=0)
+    if reference_point is None:
+        reference = maximum * 1.05
+        reference = np.where(reference > maximum, reference, maximum + 1.0)
+    else:
+        reference = np.asarray(reference_point, dtype=float)
+        if reference.shape != (2,) or not np.isfinite(reference).all():
+            raise ValueError("The hypervolume reference point must contain two finite values")
     records = []
     for index, trial in enumerate(complete):
         observed = values[: index + 1]
@@ -620,6 +789,16 @@ def tpe_preferences(
         return {}
     import optuna
     import candidate_parameter_utils as cpu
+
+    # These diagnostics depend on Optuna's TPE internals.  Canonical studies
+    # may legitimately use another sampler (for example NSGA-II), in which
+    # case there is no TPE l(x)/g(x) preference distribution to inspect.
+    if not isinstance(sampler, optuna.samplers.TPESampler):
+        print(
+            "TPE diagnostic not applicable: the current study uses "
+            f"{type(sampler).__name__}; a TPESampler is required."
+        )
+        return {}
 
     search_space = {
         parameter: optuna.distributions.FloatDistribution(*bounds)

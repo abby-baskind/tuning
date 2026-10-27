@@ -72,7 +72,16 @@ class PhysicalCandidateUtilsTests(unittest.TestCase):
         self.assertEqual(metrics["status"], "calculated")
         self.assertAlmostEqual(metrics["bias"], -1.0)
         self.assertAlmostEqual(metrics["rmse"], 1.0)
+        self.assertAlmostEqual(metrics["rmse_centered"], 0.0)
+        self.assertAlmostEqual(metrics["signed_centered_rmse_star"], 0.0)
         self.assertAlmostEqual(metrics["correlation"], 1.0)
+
+        variability_metrics = pcu.calculate_stratification_metrics(
+            np.array([1.0, 3.0, 5.0]),
+            np.array([2.0, 3.0, 4.0]),
+            minimum_pairs=3,
+        )
+        self.assertGreater(variability_metrics["signed_centered_rmse_star"], 0.0)
 
     def test_stratification_reader_requires_same_day_complete_pairs(self):
         with tempfile.TemporaryDirectory() as directory:

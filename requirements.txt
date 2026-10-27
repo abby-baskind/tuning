@@ -5,7 +5,7 @@ matplotlib
 netCDF4
 numpy
 openpyxl
-optuna
+optuna>=4.9,<4.10
 pandas
 papermill
 PyCO2SYS

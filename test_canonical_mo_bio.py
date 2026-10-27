@@ -3,17 +3,23 @@ from pathlib import Path
 import unittest
 
 import numpy as np
+import pandas as pd
 import candidate_parameter_utils as cpu
 
 from canonical_mo_bio import (
+    CHRP_DIAGNOSTIC_COLUMN,
+    COMPARABLE_COST_COLUMN,
     CanonicalOutputPaths,
     ComponentSpec,
     OBJECTIVE_VERSION,
     calculate_component,
+    canonical_objective_exclusions,
     canonical_search_space,
     parse_tracer_advection,
     evaluate_cost_file,
     load_component_specs,
+    lock_existing_observation_standards,
+    observation_population_fingerprint,
 )
 
 
@@ -31,6 +37,7 @@ def spec(**overrides):
         include_in_total=True,
         bottom_ph_objective=False,
         required=True,
+        pool_into=None,
     )
     values.update(overrides)
     return ComponentSpec(**values)
@@ -84,12 +91,16 @@ class CanonicalMoBioTests(unittest.TestCase):
         self.assertAlmostEqual(result["observational_error"], 2.0)
         self.assertAlmostEqual(result["normalization_variance"], 4.0)
 
-    def test_component_configuration_keeps_chrp_diagnostic_only(self):
+    def test_component_configuration_pools_surface_chrp_only(self):
         specs = load_component_specs()
         chrp = [item for item in specs if item.source == "CHRP"]
-        self.assertTrue(chrp)
+        self.assertEqual(len(chrp), 3)
         self.assertTrue(all(not item.include_in_total for item in chrp))
         self.assertTrue(all(not item.required for item in chrp))
+        self.assertEqual(
+            {item.pool_into for item in chrp},
+            {"surface_no3", "surface_nh4", "surface_si"},
+        )
         self.assertEqual(sum(item.bottom_ph_objective for item in specs), 1)
 
     def test_cost_file_objectives_use_squared_weights_and_bottom_rmse(self):
@@ -129,17 +140,119 @@ class CanonicalMoBioTests(unittest.TestCase):
             _, summary = evaluate_cost_file(path, specs, run_name="synthetic")
         # Surface: 1 / (1 + 1) * 1^2 = 0.5.
         # Bottom: 4 / (1 + 1) * 2^2 = 8; objective two=sqrt(2).
-        self.assertAlmostEqual(summary["Canonical Cost"], 8.5)
+        # Ward's outer 1/M averages the two weighted components.
+        self.assertAlmostEqual(summary["Canonical Cost"], 8.5 / 2)
         self.assertAlmostEqual(
             summary["Canonical Bottom pH Objective"], np.sqrt(2.0)
         )
         self.assertEqual(summary["Objective Status"], "valid")
 
+    def test_surface_chrp_pairs_are_pooled_but_comparable_cost_is_plt_only(self):
+        from netCDF4 import Dataset
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cost.nc"
+            with Dataset(path, mode="w") as dataset:
+                dataset.createDimension("Depth", 2)
+                dataset.createDimension("Sample", 2)
+                for name, values in {
+                    "NO3_obs": [[0.0, 2.0], [0.0, 0.0]],
+                    "NO3_mod": [[1.0, 3.0], [0.0, 0.0]],
+                    "NO3_chrp_obs": [[2.0, 4.0], [np.nan, np.nan]],
+                    "NO3_chrp_mod": [[3.0, 5.0], [np.nan, np.nan]],
+                }.items():
+                    variable = dataset.createVariable(name, "f8", ("Depth", "Sample"))
+                    variable[:] = values
+            specs = (
+                spec(
+                    component="surface_no3",
+                    source="PLT",
+                    model_variable="NO3_mod",
+                    observation_variable="NO3_obs",
+                    depth="Surface",
+                    weight=1.0,
+                    error_value=0.0,
+                    bottom_ph_objective=True,
+                ),
+                spec(
+                    component="chrp_surface_no3",
+                    source="CHRP",
+                    model_variable="NO3_chrp_mod",
+                    observation_variable="NO3_chrp_obs",
+                    depth="Surface",
+                    weight=1.0,
+                    error_value=0.0,
+                    include_in_total=False,
+                    bottom_ph_objective=False,
+                    required=False,
+                    pool_into="surface_no3",
+                ),
+            )
+            components, summary = evaluate_cost_file(
+                path, specs, run_name="synthetic", model_year=2006
+            )
+        canonical = components.loc[components["component"].eq("surface_no3")].iloc[0]
+        self.assertEqual(canonical["observation_count"], 4)
+        self.assertEqual(canonical["supplemental_observation_count"], 2)
+        self.assertAlmostEqual(summary["Canonical Cost"], 0.5)
+        self.assertAlmostEqual(summary[COMPARABLE_COST_COLUMN], 1.0)
+        self.assertAlmostEqual(summary[CHRP_DIAGNOSTIC_COLUMN], 1.0)
+
+    def test_observation_fingerprint_includes_mask_and_values(self):
+        base = np.array([1.0, np.nan, 2.0])
+        self.assertEqual(
+            observation_population_fingerprint(base),
+            observation_population_fingerprint(base.copy()),
+        )
+        self.assertNotEqual(
+            observation_population_fingerprint(base),
+            observation_population_fingerprint(np.array([1.0, 0.0, 2.0])),
+        )
+
+    def test_existing_observation_standard_is_locked(self):
+        existing = pd.DataFrame(
+            [{
+                "Model Year": 2005,
+                "component": "surface_ph",
+                "Expected Observation Count": 10,
+                "Observation Fingerprint": "accepted",
+            }]
+        )
+        discovered = pd.DataFrame(
+            [{
+                "Model Year": 2005,
+                "component": "surface_ph",
+                "Expected Observation Count": 12,
+                "Observation Fingerprint": "new-modal",
+            }]
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "standards.csv"
+            existing.to_csv(path, index=False)
+            locked = lock_existing_observation_standards(discovered, path)
+        self.assertEqual(locked.iloc[0]["Expected Observation Count"], 10)
+        self.assertEqual(locked.iloc[0]["Observation Fingerprint"], "accepted")
+        self.assertFalse(bool(locked.iloc[0]["Standard Matches Current Modal"]))
+
+    def test_missing_cost_file_is_in_objective_exclusion_log(self):
+        archive = pd.DataFrame(
+            [{
+                "Run Name": "missing",
+                "Cost File": "missing.nc",
+                "dstart_year": 2005,
+                "Objective Status": "incomplete",
+                "Cost Status": "ERROR: file not found",
+            }]
+        )
+        exclusions = canonical_objective_exclusions(archive, pd.DataFrame())
+        self.assertEqual(exclusions.iloc[0]["Run Name"], "missing")
+        self.assertEqual(exclusions.iloc[0]["component"], "<whole run>")
+
     def test_output_paths_are_isolated(self):
         paths = CanonicalOutputPaths(Path("/tmp/MO-BIO-CANONICAL"))
         self.assertEqual(
             paths.study_database,
-            Path("/tmp/MO-BIO-CANONICAL/optuna/model_calibration_bio_canonical_v1.db"),
+            Path("/tmp/MO-BIO-CANONICAL/optuna/model_calibration_bio_canonical_v2.db"),
         )
         self.assertNotIn("/MO-BIO/", str(paths.study_database))
         self.assertIn("canonical", OBJECTIVE_VERSION)

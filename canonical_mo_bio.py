@@ -26,9 +26,11 @@ import pandas as pd
 import candidate_parameter_utils as cpu
 
 
-OBJECTIVE_VERSION = "canonical_mo_bio_ward_obs_error_v1"
+OBJECTIVE_VERSION = "canonical_mo_bio_ward_obs_error_chrp_pooled_v2"
 OBJECTIVE_COLUMNS = ("Canonical Cost", "Canonical Bottom pH Objective")
-DEFAULT_STUDY_NAME = "model_calibration_bio_canonical_v1"
+COMPARABLE_COST_COLUMN = "PLT-Comparable Cost"
+CHRP_DIAGNOSTIC_COLUMN = "CHRP-Only Surface Nutrient Diagnostic"
+DEFAULT_STUDY_NAME = "model_calibration_bio_canonical_v2"
 DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_COMPONENTS_FILE = DEFAULT_PROJECT_ROOT / "canonical_mo_bio_components.csv"
 DEFAULT_OPTIMIZATION_ROOT = Path.home() / "Desktop" / "Optimization"
@@ -134,12 +136,20 @@ class CanonicalOutputPaths:
         return self.quality_directory / "canonical_data_quality_issues.csv"
 
     @property
+    def objective_exclusions_file(self) -> Path:
+        return self.quality_directory / "canonical_objective_exclusions.csv"
+
+    @property
+    def observation_populations_file(self) -> Path:
+        return self.audit_directory / "canonical_standard_observation_populations.csv"
+
+    @property
     def correction_audit_file(self) -> Path:
         return self.quality_directory / "canonical_correction_audit.csv"
 
     @property
     def study_database(self) -> Path:
-        return self.optuna_directory / "model_calibration_bio_canonical_v1.db"
+        return self.optuna_directory / "model_calibration_bio_canonical_v2.db"
 
     @property
     def historical_import_file(self) -> Path:
@@ -187,6 +197,7 @@ class ComponentSpec:
     include_in_total: bool
     bottom_ph_objective: bool
     required: bool
+    pool_into: str | None
 
 
 def _as_bool(value: Any) -> bool:
@@ -228,6 +239,7 @@ def load_component_specs(path: Path | str = DEFAULT_COMPONENTS_FILE) -> tuple[Co
             include_in_total=_as_bool(row["include_in_total"]),
             bottom_ph_objective=_as_bool(row["bottom_ph_objective"]),
             required=_as_bool(row["required"]),
+            pool_into=str(row["pool_into"]).strip() or None,
         )
         if not np.isfinite(spec.weight) or spec.weight < 0:
             raise ValueError(f"Invalid weight for {spec.component}: {spec.weight}")
@@ -241,6 +253,23 @@ def load_component_specs(path: Path | str = DEFAULT_COMPONENTS_FILE) -> tuple[Co
         raise ValueError("Exactly one total-cost component must define bottom-pH objective two")
     if any(spec.required and not spec.include_in_total for spec in specs):
         raise ValueError("Diagnostic-only components cannot be required objective components")
+    component_names = {spec.component for spec in specs}
+    for spec in specs:
+        if spec.pool_into is None:
+            continue
+        if spec.include_in_total or spec.required or spec.bottom_ph_objective:
+            raise ValueError(
+                f"Pooled source {spec.component!r} must be diagnostic-only"
+            )
+        if spec.pool_into not in component_names:
+            raise ValueError(
+                f"Pooled source {spec.component!r} has unknown target {spec.pool_into!r}"
+            )
+        target = next(item for item in specs if item.component == spec.pool_into)
+        if not target.include_in_total:
+            raise ValueError(
+                f"Pooled target {spec.pool_into!r} must be a canonical component"
+            )
     return tuple(specs)
 
 
@@ -250,6 +279,273 @@ def observational_error(spec: ComponentSpec, observation_mean: float) -> float:
     if spec.error_mode == "absolute":
         return spec.error_value
     return abs(observation_mean) * spec.error_value
+
+
+def observation_population_fingerprint(observation: np.ndarray) -> str:
+    """Return a stable signature of an observation array and its finite mask."""
+
+    values = np.ma.asarray(observation, dtype=float).filled(np.nan)
+    finite = np.isfinite(values)
+    digest = sha256()
+    digest.update(np.asarray(values.shape, dtype="<i8").tobytes())
+    digest.update(np.asarray(finite, dtype=np.uint8).tobytes())
+    digest.update(np.asarray(values[finite], dtype="<f8").tobytes())
+    return digest.hexdigest()
+
+
+def _year_from_inventory_row(row: Mapping[str, Any]) -> int:
+    """Infer a year only when a readable station file cannot provide one."""
+
+    for column in ("Run Name", "Cost File", "Station File"):
+        matches = re.findall(r"(?<!\d)(20\d{2})(?!\d)", str(row.get(column, "")))
+        if matches:
+            return int(matches[-1])
+    # Project convention: an unlabelled run is a 2005 run.
+    return 2005
+
+
+def resolve_inventory_model_years(
+    inventory: pd.DataFrame,
+    *,
+    cost_root: Path | str,
+) -> pd.DataFrame:
+    """Attach the modeled year, preferring station time over run-name inference."""
+
+    from netCDF4 import Dataset
+
+    root = Path(cost_root)
+    resolved = cpu.normalize_run_inventory_names(inventory.copy())
+    years: list[int] = []
+    sources: list[str] = []
+    for row in resolved.to_dict("records"):
+        year: int | None = None
+        station_name = row.get("Station File")
+        if pd.notna(station_name):
+            station_path = root / str(station_name)
+            if station_path.is_file():
+                try:
+                    with Dataset(station_path, mode="r") as dataset:
+                        value = pd.to_numeric(
+                            pd.Series([cpu.get_model_year(dataset)]), errors="coerce"
+                        ).iloc[0]
+                    if np.isfinite(value):
+                        year = int(value)
+                except (OSError, ValueError, KeyError, IndexError):
+                    year = None
+        if year is None:
+            year = _year_from_inventory_row(row)
+            sources.append("run-name convention")
+        else:
+            sources.append("station file")
+        years.append(year)
+    resolved["_Resolved Model Year"] = years
+    resolved["_Model Year Source"] = sources
+    return resolved
+
+
+def build_observation_population_standards(
+    inventory: pd.DataFrame,
+    *,
+    cost_root: Path | str,
+    specs: Sequence[ComponentSpec],
+) -> pd.DataFrame:
+    """Select the modal observation population for each year and source.
+
+    Every run in a model year is expected to use the same observation values
+    and finite-data mask.  The most frequently occurring fingerprint is the
+    standard; ties prefer the population with more observations.  The output
+    records support so a user can audit exactly how the standard was chosen.
+    """
+
+    from netCDF4 import Dataset
+
+    root = Path(cost_root)
+    resolved = (
+        inventory
+        if "_Resolved Model Year" in inventory.columns
+        else resolve_inventory_model_years(inventory, cost_root=root)
+    )
+    candidates: list[dict[str, Any]] = []
+    for row in resolved.dropna(subset=["Run Name", "Cost File"]).to_dict("records"):
+        path = root / str(row["Cost File"])
+        if not path.is_file():
+            continue
+        try:
+            with Dataset(path, mode="r") as dataset:
+                for spec in specs:
+                    try:
+                        observation = _variable_array(
+                            dataset, spec.observation_variable, spec.depth
+                        )
+                    except (KeyError, ValueError, IndexError):
+                        continue
+                    finite_count = int(np.isfinite(observation).sum())
+                    candidates.append(
+                        {
+                            "Model Year": int(row["_Resolved Model Year"]),
+                            "component": spec.component,
+                            "label": spec.label,
+                            "source": spec.source,
+                            "pool_into": spec.pool_into,
+                            "observation_count": finite_count,
+                            "observation_fingerprint": observation_population_fingerprint(
+                                observation
+                            ),
+                            "Run Name": str(row["Run Name"]),
+                        }
+                    )
+        except OSError:
+            continue
+    candidate_table = pd.DataFrame(candidates)
+    if candidate_table.empty:
+        return pd.DataFrame()
+
+    standards: list[dict[str, Any]] = []
+    for (year, component), group in candidate_table.groupby(
+        ["Model Year", "component"], sort=True
+    ):
+        choices = (
+            group.groupby(
+                ["observation_fingerprint", "observation_count"], as_index=False
+            )
+            .agg(Supporting_Runs=("Run Name", "nunique"))
+            .sort_values(
+                ["Supporting_Runs", "observation_count", "observation_fingerprint"],
+                ascending=[False, False, True],
+            )
+        )
+        selected = choices.iloc[0]
+        matching = group.loc[
+            group["observation_fingerprint"].eq(
+                selected["observation_fingerprint"]
+            )
+            & group["observation_count"].eq(selected["observation_count"])
+        ]
+        first = group.iloc[0]
+        standards.append(
+            {
+                "Model Year": int(year),
+                "component": component,
+                "label": first["label"],
+                "source": first["source"],
+                "pool_into": first["pool_into"],
+                "Expected Observation Count": int(selected["observation_count"]),
+                "Observation Fingerprint": selected["observation_fingerprint"],
+                "Supporting Runs": int(selected["Supporting_Runs"]),
+                "Runs Scanned": int(group["Run Name"].nunique()),
+                "Support Fraction": float(
+                    selected["Supporting_Runs"] / group["Run Name"].nunique()
+                ),
+                "Representative Run": sorted(matching["Run Name"].astype(str))[0],
+                "Selection Policy": "modal fingerprint; larger count breaks ties",
+            }
+        )
+    return pd.DataFrame(standards)
+
+
+def lock_existing_observation_standards(
+    discovered: pd.DataFrame,
+    existing_file: Path | str,
+) -> pd.DataFrame:
+    """Preserve accepted standards for known years and add only new keys.
+
+    A study may gain a genuinely new model year, but an existing year's
+    observation fingerprint must not drift merely because archive membership
+    changes.  Adopting a different population for an established year is a
+    scientific objective change and requires a new objective version/study.
+    """
+
+    if discovered.empty:
+        return discovered
+    path = Path(existing_file)
+    keys = ["Model Year", "component"]
+    current = discovered.copy()
+    current["Current Modal Observation Count"] = current[
+        "Expected Observation Count"
+    ]
+    current["Current Modal Fingerprint"] = current["Observation Fingerprint"]
+    if not path.is_file():
+        current["Standard Origin"] = "newly discovered"
+        current["Standard Matches Current Modal"] = True
+        return current
+
+    existing = pd.read_csv(path)
+    required = {*keys, "Expected Observation Count", "Observation Fingerprint"}
+    missing = sorted(required - set(existing.columns))
+    if missing:
+        raise ValueError(
+            f"Existing observation-standard file is missing columns: {missing}"
+        )
+    if existing.duplicated(keys).any():
+        raise ValueError("Existing observation standards contain duplicate year/components")
+    accepted = existing[
+        [*keys, "Expected Observation Count", "Observation Fingerprint"]
+    ].rename(
+        columns={
+            "Expected Observation Count": "Locked Observation Count",
+            "Observation Fingerprint": "Locked Observation Fingerprint",
+        }
+    )
+    current = current.merge(accepted, on=keys, how="left", validate="one_to_one")
+    known = current["Locked Observation Fingerprint"].notna()
+    current.loc[known, "Expected Observation Count"] = current.loc[
+        known, "Locked Observation Count"
+    ].astype(int)
+    current.loc[known, "Observation Fingerprint"] = current.loc[
+        known, "Locked Observation Fingerprint"
+    ]
+    current["Standard Origin"] = np.where(
+        known, "locked from prior v2 audit", "newly discovered"
+    )
+    current["Standard Matches Current Modal"] = (
+        current["Expected Observation Count"].astype(int)
+        == current["Current Modal Observation Count"].astype(int)
+    ) & current["Observation Fingerprint"].eq(
+        current["Current Modal Fingerprint"]
+    )
+    return current.drop(
+        columns=["Locked Observation Count", "Locked Observation Fingerprint"]
+    )
+
+
+def _population_lookup(
+    standards: pd.DataFrame | None,
+) -> dict[tuple[int, str], Mapping[str, Any]]:
+    if standards is None or standards.empty:
+        return {}
+    return {
+        (int(row["Model Year"]), str(row["component"])): row
+        for row in standards.to_dict("records")
+    }
+
+
+def _apply_population_standard(
+    result: dict[str, Any],
+    observation: np.ndarray,
+    standard: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Annotate a source result and invalidate nonstandard populations."""
+
+    actual_fingerprint = observation_population_fingerprint(observation)
+    result["observation_fingerprint"] = actual_fingerprint
+    if standard is None:
+        result["expected_observation_count"] = np.nan
+        result["expected_observation_fingerprint"] = None
+        result["observation_population_match"] = True
+        return result
+    expected_count = int(standard["Expected Observation Count"])
+    expected_fingerprint = str(standard["Observation Fingerprint"])
+    matches = (
+        int(result["observation_count"]) == expected_count
+        and actual_fingerprint == expected_fingerprint
+    )
+    result["expected_observation_count"] = expected_count
+    result["expected_observation_fingerprint"] = expected_fingerprint
+    result["observation_population_match"] = matches
+    if not matches:
+        result["status"] = "nonstandard_observation_population"
+        result["weighted_contribution"] = np.nan
+    return result
 
 
 def parse_tracer_advection(text: Any) -> dict[str, tuple[str, str]]:
@@ -416,12 +712,23 @@ def evaluate_cost_file(
     specs: Sequence[ComponentSpec],
     *,
     run_name: str,
+    model_year: int | None = None,
+    population_standards: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Evaluate one annual cost-summary file and return components/objectives."""
+    """Evaluate one annual file using fixed components and pooled CHRP pairs.
+
+    The twelve canonical components define ``M``.  CHRP surface nutrient pairs
+    are pooled into their matching PLT components when the standard population
+    for that year contains CHRP observations.  The PLT-only calculation is
+    retained as a cross-year continuation diagnostic and is never substituted
+    for the Optuna objective.
+    """
 
     from netCDF4 import Dataset
 
-    records: list[dict[str, Any]] = []
+    standards = _population_lookup(population_standards)
+    arrays: dict[str, dict[str, np.ndarray]] = {}
+    source_results: dict[str, dict[str, Any]] = {}
     with Dataset(Path(cost_file), mode="r") as dataset:
         for spec in specs:
             try:
@@ -431,26 +738,159 @@ def evaluate_cost_file(
                 )
                 result = calculate_component(model, observation, spec)
             except (KeyError, ValueError, IndexError) as error:
+                model = np.array([])
+                observation = np.array([])
                 result = calculate_component(np.array([]), np.array([]), spec)
                 result["status"] = f"unavailable: {error}"
-            records.append(
-                {
-                    "Run Name": run_name,
-                    **asdict(spec),
-                    **result,
-                }
+            standard = (
+                standards.get((int(model_year), spec.component))
+                if model_year is not None
+                else None
             )
+            unavailable_status = result["status"] if result["status"].startswith("unavailable:") else None
+            result = _apply_population_standard(result, observation, standard)
+            if unavailable_status is not None:
+                result["status"] = unavailable_status
+                result["weighted_contribution"] = np.nan
+            arrays[spec.component] = {
+                "model": np.asarray(model, dtype=float).ravel(),
+                "observation": np.asarray(observation, dtype=float).ravel(),
+            }
+            source_results[spec.component] = result
+
+    pooled_by_target: dict[str, list[ComponentSpec]] = {}
+    for spec in specs:
+        if spec.pool_into is not None:
+            pooled_by_target.setdefault(spec.pool_into, []).append(spec)
+
+    def expected_or_observed(result: Mapping[str, Any]) -> int:
+        expected = pd.to_numeric(
+            pd.Series([result.get("expected_observation_count")]), errors="coerce"
+        ).iloc[0]
+        return (
+            int(expected)
+            if np.isfinite(expected)
+            else int(result["observation_count"])
+        )
+
+    records: list[dict[str, Any]] = []
+    primary_results: dict[str, dict[str, Any]] = {}
+    canonical_results: dict[str, dict[str, Any]] = {}
+    for spec in specs:
+        source_result = source_results[spec.component]
+        if not spec.include_in_total:
+            records.append(
+                {"Run Name": run_name, "Model Year": model_year, **asdict(spec), **source_result}
+            )
+            continue
+
+        primary_results[spec.component] = source_result
+        supplemental_specs = pooled_by_target.get(spec.component, [])
+        active_supplemental = []
+        for supplemental in supplemental_specs:
+            supplemental_result = source_results[supplemental.component]
+            expected = supplemental_result.get("expected_observation_count")
+            expected_active = pd.notna(expected) and int(expected) > 0
+            observed_active = int(supplemental_result["observation_count"]) > 0
+            if expected_active or (not standards and observed_active):
+                active_supplemental.append(supplemental)
+
+        active_sources = [spec, *active_supplemental]
+        invalid_sources = [
+            source_spec
+            for source_spec in active_sources
+            if source_results[source_spec.component]["status"] != "calculated"
+        ]
+        if invalid_sources:
+            result = dict(source_result)
+            if not (
+                len(invalid_sources) == 1
+                and invalid_sources[0].component == spec.component
+            ):
+                result["status"] = "invalid_source: " + "; ".join(
+                    f"{item.component}={source_results[item.component]['status']}"
+                    for item in invalid_sources
+                )
+            result["weighted_contribution"] = np.nan
+            result["normalized_mse"] = np.nan
+            result["normalized_rmse"] = np.nan
+        else:
+            pooled_model = np.concatenate(
+                [arrays[item.component]["model"] for item in active_sources]
+            )
+            pooled_observation = np.concatenate(
+                [arrays[item.component]["observation"] for item in active_sources]
+            )
+            result = calculate_component(pooled_model, pooled_observation, spec)
+            result["expected_observation_count"] = int(
+                sum(
+                    expected_or_observed(source_results[item.component])
+                    for item in active_sources
+                )
+            )
+            result["expected_observation_fingerprint"] = "pooled source standards"
+            result["observation_population_match"] = True
+            result["observation_fingerprint"] = observation_population_fingerprint(
+                pooled_observation
+            )
+        result["primary_source"] = spec.source
+        result["primary_observation_count"] = source_result["observation_count"]
+        result["primary_normalized_mse"] = source_result["normalized_mse"]
+        result["supplemental_sources"] = "|".join(
+            item.source for item in active_supplemental
+        )
+        result["supplemental_observation_count"] = int(
+            sum(
+                source_results[item.component]["observation_count"]
+                for item in active_supplemental
+            )
+        )
+        result["pooled_source_components"] = "|".join(
+            item.component for item in active_sources
+        )
+        canonical_results[spec.component] = result
+        records.append(
+            {"Run Name": run_name, "Model Year": model_year, **asdict(spec), **result}
+        )
 
     components = pd.DataFrame(records)
-    required = components.loc[components["required"]]
-    required_valid = required["status"].eq("calculated").all()
     included = components.loc[components["include_in_total"]]
-    total = (
+    component_count = int(len(included))
+    required_valid = included["status"].eq("calculated").all()
+    weighted_sum = (
         float(included["weighted_contribution"].sum())
         if required_valid and included["weighted_contribution"].notna().all()
         else np.nan
     )
+    total = weighted_sum / component_count if np.isfinite(weighted_sum) and component_count else np.nan
     weight_sum = float(included["squared_weight"].sum())
+
+    primary_valid = all(
+        result["status"] == "calculated" for result in primary_results.values()
+    )
+    primary_weighted_sum = (
+        float(sum(result["weighted_contribution"] for result in primary_results.values()))
+        if primary_valid
+        else np.nan
+    )
+    comparable_cost = (
+        primary_weighted_sum / component_count
+        if np.isfinite(primary_weighted_sum) and component_count
+        else np.nan
+    )
+
+    active_chrp = [
+        source_results[spec.component]
+        for spec in specs
+        if spec.source == "CHRP"
+        and expected_or_observed(source_results[spec.component]) > 0
+    ]
+    chrp_diagnostic = (
+        float(np.mean([result["normalized_mse"] for result in active_chrp]))
+        if active_chrp
+        and all(result["status"] == "calculated" for result in active_chrp)
+        else np.nan
+    )
     bottom = components.loc[components["bottom_ph_objective"]]
     bottom_objective = (
         float(bottom.iloc[0]["normalized_rmse"])
@@ -460,13 +900,17 @@ def evaluate_cost_file(
     summary = {
         "Run Name": run_name,
         "Cost File": str(cost_file),
+        "Model Year": model_year,
         OBJECTIVE_COLUMNS[0]: total,
         OBJECTIVE_COLUMNS[1]: bottom_objective,
-        "Canonical Weighted Mean Diagnostic": total / weight_sum
-        if np.isfinite(total) and weight_sum > 0
+        COMPARABLE_COST_COLUMN: comparable_cost,
+        CHRP_DIAGNOSTIC_COLUMN: chrp_diagnostic,
+        "Canonical Weighted Sum": weighted_sum,
+        "Canonical Weighted Mean Diagnostic": weighted_sum / weight_sum
+        if np.isfinite(weighted_sum) and weight_sum > 0
         else np.nan,
-        "Required Components": int(len(required)),
-        "Valid Required Components": int(required["status"].eq("calculated").sum()),
+        "Required Components": component_count,
+        "Valid Required Components": int(included["status"].eq("calculated").sum()),
         "Objective Status": "valid" if np.isfinite(total) and np.isfinite(bottom_objective) else "invalid",
         "Objective Version": OBJECTIVE_VERSION,
     }
@@ -478,6 +922,7 @@ def audit_inventory(
     *,
     cost_root: Path | str,
     specs: Sequence[ComponentSpec],
+    population_standards: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Audit every inventory row with a completed, readable cost file."""
 
@@ -490,9 +935,18 @@ def audit_inventory(
     summaries: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     normalized = (
-        cpu.normalize_run_inventory_names(inventory.copy())
+        resolve_inventory_model_years(inventory, cost_root=root)
         if "Station File" in inventory.columns
-        else inventory.copy()
+        else inventory.assign(
+            **{"_Resolved Model Year": inventory.apply(_year_from_inventory_row, axis=1)}
+        )
+    )
+    standards = (
+        population_standards
+        if population_standards is not None
+        else build_observation_population_standards(
+            normalized, cost_root=root, specs=specs
+        )
     )
     for _, row in normalized.dropna(subset=["Run Name", "Cost File"]).iterrows():
         run_name = str(row["Run Name"])
@@ -504,7 +958,13 @@ def audit_inventory(
             )
             continue
         try:
-            components, summary = evaluate_cost_file(path, specs, run_name=run_name)
+            components, summary = evaluate_cost_file(
+                path,
+                specs,
+                run_name=run_name,
+                model_year=int(row["_Resolved Model Year"]),
+                population_standards=standards,
+            )
             component_tables.append(components)
             summaries.append(summary)
         except Exception as error:
@@ -525,6 +985,7 @@ def refresh_canonical_archive(
     cost_root: Path | str,
     parameter_names: Sequence[str],
     specs: Sequence[ComponentSpec],
+    population_standards: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Build a self-contained canonical archive directly from source NetCDF files."""
 
@@ -535,7 +996,11 @@ def refresh_canonical_archive(
     if missing:
         raise ValueError(f"Run inventory is missing columns: {missing}")
     root = Path(cost_root)
-    normalized = cpu.normalize_run_inventory_names(inventory.copy())
+    normalized = (
+        inventory.copy()
+        if "_Resolved Model Year" in inventory.columns
+        else resolve_inventory_model_years(inventory, cost_root=root)
+    )
     records: list[dict[str, Any]] = []
     component_tables: list[pd.DataFrame] = []
     failures: list[dict[str, Any]] = []
@@ -553,11 +1018,19 @@ def refresh_canonical_archive(
             "Cost File": cost_name,
             "Station File": station_name,
             "Objective Version": OBJECTIVE_VERSION,
+            "dstart_year": int(row["_Resolved Model Year"]),
+            "Model Year Source": row.get("_Model Year Source", "unknown"),
         }
         cost_path = root / cost_name
         if cost_path.is_file():
             try:
-                components, summary = evaluate_cost_file(cost_path, specs, run_name=run_name)
+                components, summary = evaluate_cost_file(
+                    cost_path,
+                    specs,
+                    run_name=run_name,
+                    model_year=int(row["_Resolved Model Year"]),
+                    population_standards=population_standards,
+                )
                 component_tables.append(components)
                 result.update({key: value for key, value in summary.items() if key not in {"Run Name", "Cost File"}})
                 for component in components.itertuples(index=False):
@@ -606,6 +1079,98 @@ def refresh_canonical_archive(
     return archive, components, pd.DataFrame(failures, columns=["Run Name", "File Type", "File", "Error"])
 
 
+def canonical_objective_exclusions(
+    archive: pd.DataFrame,
+    components: pd.DataFrame,
+) -> pd.DataFrame:
+    """Return one actionable row per source that excluded a run from v2."""
+
+    columns = [
+        "Run Name",
+        "Model Year",
+        "Cost File",
+        "component",
+        "label",
+        "source",
+        "pool_into",
+        "status",
+        "observation_count",
+        "expected_observation_count",
+        "paired_count",
+        "model_coverage",
+        "observation_population_match",
+        "Recommended Action",
+    ]
+    excluded = pd.DataFrame(columns=columns)
+    if not components.empty:
+        table = components.copy()
+        expected = pd.to_numeric(
+            table.get("expected_observation_count"), errors="coerce"
+        )
+        relevant_source = table["include_in_total"].astype(bool) | (
+            table["pool_into"].notna() & expected.gt(0)
+        )
+        excluded = table.loc[
+            relevant_source & table["status"].ne("calculated")
+        ].copy()
+        if not excluded.empty:
+            cost_files = archive[["Run Name", "Cost File"]].drop_duplicates(
+                "Run Name"
+            )
+            excluded = excluded.merge(cost_files, on="Run Name", how="left")
+            excluded["Recommended Action"] = np.where(
+                excluded["status"].str.contains(
+                    "nonstandard_observation_population", na=False
+                ),
+                "Regenerate the cost file with the standard observation population for this year.",
+                np.where(
+                    excluded["status"].str.contains(
+                        "incomplete_model_coverage", na=False
+                    ),
+                    "Inspect the station/cost file for missing model values, then regenerate the cost file.",
+                    "Inspect the source variables and regenerate the cost file before re-importing this run.",
+                ),
+            )
+            excluded = excluded.reindex(columns=columns)
+
+    already_reported = set(excluded["Run Name"].dropna().astype(str))
+    nonvalid = archive.loc[
+        archive["Objective Status"].ne("valid")
+        & ~archive["Run Name"].astype(str).isin(already_reported)
+    ]
+    whole_run_rows = []
+    for _, row in nonvalid.iterrows():
+        year = pd.to_numeric(
+            pd.Series([row.get("dstart_year")]), errors="coerce"
+        ).iloc[0]
+        objective_status = str(row.get("Objective Status", "unavailable"))
+        cost_status = str(row.get("Cost Status", "unavailable"))
+        whole_run_rows.append(
+            {
+                "Run Name": row["Run Name"],
+                "Model Year": int(year) if np.isfinite(year) else np.nan,
+                "Cost File": row.get("Cost File"),
+                "component": "<whole run>",
+                "label": "Whole-run objective",
+                "source": "Cost file",
+                "pool_into": None,
+                "status": f"{objective_status}: {cost_status}",
+                "Recommended Action": (
+                    "Restore or regenerate a readable cost file, refresh the audit, "
+                    "and confirm that the run then passes component checks."
+                ),
+            }
+        )
+    if whole_run_rows:
+        excluded = pd.concat(
+            [excluded, pd.DataFrame(whole_run_rows).reindex(columns=columns)],
+            ignore_index=True,
+        )
+    return excluded.reindex(columns=columns).sort_values(
+        ["Model Year", "Run Name", "component"]
+    )
+
+
 def load_or_refresh_canonical_cache(
     *,
     mode: str,
@@ -630,22 +1195,47 @@ def load_or_refresh_canonical_cache(
         return pd.read_csv(output_paths.archive_file), pd.DataFrame(), pd.DataFrame(), "canonical cache"
 
     inventory = pd.read_excel(inventory_file, sheet_name=inventory_sheet)
+    inventory = resolve_inventory_model_years(inventory, cost_root=cost_root)
     parameter_table = pd.read_csv(parameter_list_file)
     if "Parameter Name" not in parameter_table:
         raise ValueError("Parameter list must contain 'Parameter Name'")
     parameter_names = parameter_table["Parameter Name"].dropna().astype(str).str.strip().tolist()
+    specs = load_component_specs(components_file)
+    population_standards = lock_existing_observation_standards(
+        build_observation_population_standards(
+            inventory,
+            cost_root=cost_root,
+            specs=specs,
+        ),
+        output_paths.observation_populations_file,
+    )
     archive, components, failures = refresh_canonical_archive(
         inventory,
         cost_root=cost_root,
         parameter_names=parameter_names,
-        specs=load_component_specs(components_file),
+        specs=specs,
+        population_standards=population_standards,
     )
+    exclusions = canonical_objective_exclusions(archive, components)
     if mode == "refresh_and_save":
         ensure_output_layout(output_paths)
         cpu.atomic_write_csv(archive, output_paths.archive_file, index=False)
         cpu.atomic_write_csv(components, output_paths.component_metrics_file, index=False)
         cpu.atomic_write_csv(failures, output_paths.failures_file, index=False)
-        objectives = archive[[column for column in ["Run Name", "Cost File", *OBJECTIVE_COLUMNS, "Objective Status", "Objective Version"] if column in archive]]
+        cpu.atomic_write_csv(
+            population_standards,
+            output_paths.observation_populations_file,
+            index=False,
+        )
+        cpu.atomic_write_csv(
+            exclusions, output_paths.objective_exclusions_file, index=False
+        )
+        objectives = archive[[column for column in [
+            "Run Name", "Cost File", "dstart_year", *OBJECTIVE_COLUMNS,
+            COMPARABLE_COST_COLUMN, CHRP_DIAGNOSTIC_COLUMN,
+            "Required Components", "Valid Required Components",
+            "Objective Status", "Objective Version",
+        ] if column in archive]]
         cpu.atomic_write_csv(objectives, output_paths.objective_file, index=False)
         _atomic_write_json(
             {
@@ -654,10 +1244,16 @@ def load_or_refresh_canonical_cache(
                 "cache_is_independent_of_legacy_mo_bio": True,
                 "cache_file": str(output_paths.archive_file),
                 "ddof": 0,
-                "model_coverage_at_finite_observations": 1.0,
+                "canonical_component_count": 12,
+                "cost_aggregation": "sum_weighted_components_divided_by_12",
+                "model_coverage_policy": "complete against the standard annual population",
                 "component_weighting": "normalized_mse_times_weight_squared",
                 "bottom_ph_objective": "normalized_rmse_including_bias",
-                "chrp_policy": "diagnostic_only",
+                "chrp_policy": "equal-weight collocated pairs pooled into matching PLT surface nutrients",
+                "continuation_comparison": COMPARABLE_COST_COLUMN,
+                "observation_population_policy": "first accepted annual modal fingerprint is locked; larger count breaks initial ties",
+                "objective_exclusions_file": str(output_paths.objective_exclusions_file),
+                "observation_populations_file": str(output_paths.observation_populations_file),
                 "historical_policy": "retain all objective-valid runs regardless of future candidate policy",
                 "future_advection_policy": "Upstream3 horizontal and Centered4 vertical for every tracer",
                 "components_file": str(components_file),
@@ -744,16 +1340,78 @@ def pooled_linked_year_components(
                 ),
             )
         )
+        combined_arrays: dict[str, dict[str, np.ndarray]] = {}
+        source_results: dict[str, dict[str, Any]] = {}
         for spec in specs:
             values = arrays[spec.component]
             if errors[spec.component] or not values["model"]:
-                result = calculate_component(np.array([]), np.array([]), spec)
-                result["status"] = "unavailable: " + "; ".join(errors[spec.component])
-            else:
-                result = calculate_component(
-                    np.concatenate(values["model"]),
-                    np.concatenate(values["observation"]),
-                    spec,
+                combined_arrays[spec.component] = {
+                    "model": np.array([]),
+                    "observation": np.array([]),
+                }
+                source_results[spec.component] = calculate_component(
+                    np.array([]), np.array([]), spec
+                )
+                source_results[spec.component]["status"] = (
+                    "unavailable: " + "; ".join(errors[spec.component])
+                )
+                continue
+            combined_arrays[spec.component] = {
+                "model": np.concatenate(values["model"]),
+                "observation": np.concatenate(values["observation"]),
+            }
+            source_results[spec.component] = calculate_component(
+                combined_arrays[spec.component]["model"],
+                combined_arrays[spec.component]["observation"],
+                spec,
+            )
+
+        pooled_by_target: dict[str, list[ComponentSpec]] = {}
+        for spec in specs:
+            if spec.pool_into is not None:
+                pooled_by_target.setdefault(spec.pool_into, []).append(spec)
+
+        for spec in specs:
+            result = source_results[spec.component]
+            if spec.include_in_total:
+                supplemental = [
+                    item
+                    for item in pooled_by_target.get(spec.component, [])
+                    if int(
+                        np.isfinite(
+                            combined_arrays[item.component]["observation"]
+                        ).sum()
+                    )
+                    > 0
+                ]
+                active = [spec, *supplemental]
+                invalid = [
+                    item
+                    for item in active
+                    if source_results[item.component]["status"] != "calculated"
+                ]
+                if invalid:
+                    result = dict(result)
+                    result["status"] = "invalid_source: " + "; ".join(
+                        f"{item.component}={source_results[item.component]['status']}"
+                        for item in invalid
+                    )
+                    result["weighted_contribution"] = np.nan
+                else:
+                    result = calculate_component(
+                        np.concatenate(
+                            [combined_arrays[item.component]["model"] for item in active]
+                        ),
+                        np.concatenate(
+                            [
+                                combined_arrays[item.component]["observation"]
+                                for item in active
+                            ]
+                        ),
+                        spec,
+                    )
+                result["pooled_source_components"] = "|".join(
+                    item.component for item in active
                 )
             records.append(
                 {
@@ -794,8 +1452,18 @@ def write_audit(
     ensure_output_layout(output_paths)
     specs = load_component_specs(components_file)
     inventory = pd.read_excel(inventory_file, sheet_name=inventory_sheet)
+    inventory = resolve_inventory_model_years(inventory, cost_root=cost_root)
+    population_standards = lock_existing_observation_standards(
+        build_observation_population_standards(
+            inventory, cost_root=cost_root, specs=specs
+        ),
+        output_paths.observation_populations_file,
+    )
     components, objectives, failures = audit_inventory(
-        inventory, cost_root=cost_root, specs=specs
+        inventory,
+        cost_root=cost_root,
+        specs=specs,
+        population_standards=population_standards,
     )
     archive = objectives.copy()
     if legacy_cache.is_file():
@@ -828,15 +1496,28 @@ def write_audit(
         linked_comparisons, output_paths.linked_year_comparisons_file, index=False
     )
     cpu.atomic_write_csv(failures, output_paths.failures_file, index=False)
+    exclusions = canonical_objective_exclusions(archive, components)
+    cpu.atomic_write_csv(
+        exclusions, output_paths.objective_exclusions_file, index=False
+    )
+    cpu.atomic_write_csv(
+        population_standards,
+        output_paths.observation_populations_file,
+        index=False,
+    )
     manifest = {
         "objective_version": OBJECTIVE_VERSION,
         "objective_columns": list(OBJECTIVE_COLUMNS),
         "annual_objectives": True,
         "ddof": 0,
-        "model_coverage_at_finite_observations": 1.0,
+        "canonical_component_count": 12,
+        "cost_aggregation": "sum_weighted_components_divided_by_12",
+        "model_coverage_policy": "complete against the standard annual population",
         "component_weighting": "normalized_mse_times_weight_squared",
         "bottom_ph_objective": "normalized_rmse_including_bias",
-        "chrp_policy": "diagnostic_only",
+        "chrp_policy": "equal-weight collocated pairs pooled into matching PLT surface nutrients",
+        "continuation_comparison": COMPARABLE_COST_COLUMN,
+        "observation_population_policy": "first accepted annual modal fingerprint is locked; larger count breaks initial ties",
         "year_policy": "annual objectives; pooled pairs only for linked-year diagnostics",
         "components_file": str(components_file),
         "components_sha256": cpu.file_sha256(components_file),
@@ -876,11 +1557,17 @@ def canonical_study_fingerprint(
     *,
     components_file: Path,
     seed: int,
+    constant_liar: bool = True,
 ) -> str:
     sampler_settings = {
         "seed": seed,
         "n_startup_trials": 10,
         "multivariate": True,
+        "constant_liar": constant_liar,
+        "objective_version": OBJECTIVE_VERSION,
+        "cost_aggregation": "sum_weighted_components_divided_by_12",
+        "chrp_policy": "pool_equal_weight_pairs",
+        "observation_population_policy": "standard_annual_fingerprint",
         "components_sha256": cpu.file_sha256(components_file),
     }
     return cpu.search_space_fingerprint(
@@ -898,6 +1585,7 @@ def create_or_load_canonical_study(
     components_file: Path,
     study_name: str = DEFAULT_STUDY_NAME,
     seed: int = 42,
+    constant_liar: bool = True,
 ) -> tuple[Any, pd.DataFrame, dict[str, tuple[float, float]], dict[str, Sequence[Any]], str]:
     """Load the isolated canonical study with full compatibility checks."""
 
@@ -919,6 +1607,7 @@ def create_or_load_canonical_study(
         categorical_choices,
         components_file=components_file,
         seed=seed,
+        constant_liar=constant_liar,
     )
     study = cpu.create_or_load_multiobjective_study(
         study_name=study_name,
@@ -928,6 +1617,7 @@ def create_or_load_canonical_study(
         seed=seed,
         n_startup_trials=10,
         multivariate=True,
+        constant_liar=constant_liar,
         historical_numeric_import_policy="observed_support",
     )
     return study, priors, numeric_bounds, categorical_choices, fingerprint
@@ -972,6 +1662,18 @@ def prepare_study(
             correction_audit, output_paths.correction_audit_file, index=False
         )
     valid = corrected.loc[corrected["Objective Status"].eq("valid")].copy()
+    valid["Source Study"] = None
+    valid["Source Trial Number"] = np.nan
+    valid["Generation Sampler"] = None
+    gp_mask = valid["Run Name"].astype(str).str.startswith("GPR_")
+    valid.loc[gp_mask, "Source Study"] = "gp_canonical_rescue_v1"
+    valid.loc[gp_mask, "Generation Sampler"] = "GPSampler"
+    valid.loc[gp_mask, "Source Trial Number"] = pd.to_numeric(
+        valid.loc[gp_mask, "Run Name"].astype(str).str.extract(
+            r"^GPR_(\d+)", expand=False
+        ),
+        errors="coerce",
+    )
     support = cpu.historical_numeric_support_table(valid, numeric_bounds)
     imported = cpu.import_historical_multiobjective_trials(
         study,
@@ -981,10 +1683,27 @@ def prepare_study(
         objective_columns=OBJECTIVE_COLUMNS,
         objective_version=OBJECTIVE_VERSION,
         numeric_import_policy="observed_support",
+        origin_prefixes={
+            "GPR_": "GP Rescue",
+            "OPTUNA_BIO_CANONICAL_": "Canonical TPE",
+            "OPTUNA_": "Previous optimizer",
+        },
+        trial_user_attr_columns=(
+            COMPARABLE_COST_COLUMN,
+            CHRP_DIAGNOSTIC_COLUMN,
+            "Source Study",
+            "Source Trial Number",
+            "Generation Sampler",
+        ),
     )
     study.set_user_attr("Historical Import Completed", True)
     study.set_user_attr("Historical Import Last Updated UTC", cpu.utc_now_text())
     study.set_user_attr("Canonical Output Root", str(output_paths.root))
+    study.set_user_attr("Canonical Component Count", 12)
+    study.set_user_attr("CHRP Policy", "pooled equal-weight collocated pairs")
+    study.set_user_attr(
+        "Observation Population Policy", "standard annual fingerprint"
+    )
     cpu.atomic_write_csv(imported, output_paths.historical_import_file, index=False)
     cpu.atomic_write_csv(support, output_paths.numeric_support_file, index=False)
     return imported
@@ -1069,6 +1788,14 @@ def main(argv: Iterable[str] | None = None) -> int:
         f"Valid objectives: {int(archive['Objective Status'].eq('valid').sum())} "
         f"of {len(archive)} inventory rows"
     )
+    excluded_runs = archive.loc[
+        archive["Objective Status"].ne("valid"), "Run Name"
+    ].dropna().nunique()
+    if excluded_runs:
+        print(
+            f"WARNING: {excluded_runs} runs were excluded from canonical objectives. "
+            f"Review {paths.objective_exclusions_file}"
+        )
     if args.command == "prepare-study":
         imported = prepare_study(
             archive,

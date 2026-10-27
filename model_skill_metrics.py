@@ -110,6 +110,7 @@ def calculate_skill(model: np.ndarray, observation: np.ndarray, ddof: int = 0) -
         "mean_observation": np.nan, "std_model": np.nan,
         "std_observation": np.nan, "std_ratio": np.nan,
         "correlation": np.nan, "bias": np.nan, "bias_star": np.nan,
+        "mae": np.nan, "mae_star": np.nan,
         "rmse": np.nan, "rmse_star": np.nan,
         "rmse_centered": np.nan, "rmse_centered_star": np.nan,
         "target_x": np.nan, "ward_cost": np.nan,
@@ -123,6 +124,7 @@ def calculate_skill(model: np.ndarray, observation: np.ndarray, ddof: int = 0) -
     mean_obs = float(np.mean(observation))
     residual = model - observation
     bias = mean_model - mean_obs
+    mae = float(np.mean(np.abs(residual)))
     rmse = float(np.sqrt(np.mean(residual**2)))
     centered_residual = (model - mean_model) - (observation - mean_obs)
     rmse_centered = float(np.sqrt(np.mean(centered_residual**2)))
@@ -131,7 +133,8 @@ def calculate_skill(model: np.ndarray, observation: np.ndarray, ddof: int = 0) -
     base.update({
         "mean_model": mean_model, "mean_observation": mean_obs,
         "std_model": std_model, "std_observation": std_obs,
-        "bias": bias, "rmse": rmse, "rmse_centered": rmse_centered,
+        "bias": bias, "mae": mae, "rmse": rmse,
+        "rmse_centered": rmse_centered,
     })
 
     if n > 1 and std_model > 0 and std_obs > 0:
@@ -141,6 +144,7 @@ def calculate_skill(model: np.ndarray, observation: np.ndarray, ddof: int = 0) -
         return base
 
     bias_star = bias / std_obs
+    mae_star = mae / std_obs
     rmse_star = rmse / std_obs
     rmse_centered_star = rmse_centered / std_obs
     std_ratio = std_model / std_obs
@@ -149,6 +153,7 @@ def calculate_skill(model: np.ndarray, observation: np.ndarray, ddof: int = 0) -
     identity_error = rmse_star**2 - (bias_star**2 + rmse_centered_star**2)
     base.update({
         "std_ratio": std_ratio, "bias_star": bias_star,
+        "mae_star": mae_star,
         "rmse_star": rmse_star, "rmse_centered_star": rmse_centered_star,
         "target_x": target_sign * rmse_centered_star,
         "ward_cost": ward_cost, "identity_error": identity_error,
@@ -393,7 +398,12 @@ def _row_at_depth(data: pd.DataFrame, depth: str) -> pd.Series | None:
     return match.iloc[0] if len(match) else None
 
 
-def _add_authoritative_table(ax: plt.Axes, groups: Sequence[dict], show_title: bool = True) -> None:
+def _add_authoritative_table(
+    ax: plt.Axes,
+    groups: Sequence[dict],
+    show_title: bool = True,
+    show_note: bool = True,
+) -> None:
     ax.axis("off")
     rows = []
     for group in groups:
@@ -426,12 +436,13 @@ def _add_authoritative_table(ax: plt.Axes, groups: Sequence[dict], show_title: b
             table[(row_index, column)].set_edgecolor("0.82")
     if show_title:
         ax.set_title("Point identity and dimensional RMSE", fontsize=11, weight="bold", pad=8)
-    ax.text(
-        0, .015,
-        "Primary = pooled Total for depth-resolved NBFSMN/PLT data;\n"
-        "CHRP uses Surface because bottom observations are unavailable.",
-        transform=ax.transAxes, fontsize=8, color="0.3", va="bottom",
-    )
+    if show_note:
+        ax.text(
+            0, .015,
+            "Primary = pooled Total for depth-resolved NBFSMN/PLT data;\n"
+            "CHRP uses Surface because bottom observations are unavailable.",
+            transform=ax.transAxes, fontsize=8, color="0.3", va="bottom",
+        )
 
 
 def _depth_legend(ax: plt.Axes) -> None:
@@ -445,6 +456,7 @@ def _depth_legend(ax: plt.Axes) -> None:
 
 def plot_authoritative_target(metrics: pd.DataFrame, period: str, output: Path) -> None:
     groups = _authoritative_groups(metrics, period)
+    display_period = re.sub(r"\s+pooled$", "", period)
     fig = plt.figure(figsize=(18, 8.5))
     grid = fig.add_gridspec(1, 2, width_ratios=(1.05, 1.15), wspace=.16)
     ax = fig.add_subplot(grid[0, 0]); table_ax = fig.add_subplot(grid[0, 1])
@@ -473,10 +485,10 @@ def plot_authoritative_target(metrics: pd.DataFrame, period: str, output: Path) 
         ax.text(primary["target_x"], primary["bias_star"], group["id"], color="white", weight="bold", fontsize=8, ha="center", va="center", zorder=5)
     ax.axhline(0, color="0.3", lw=.7); ax.axvline(0, color="0.3", lw=.7)
     ax.set(xlim=(-limit, limit), ylim=(-limit, limit), aspect="equal",
-           xlabel="Signed centered RMSE*", ylabel="B*",
-           title="Large labeled points are authoritative pooled results")
-    ax.grid(alpha=.2); _depth_legend(ax); _add_authoritative_table(table_ax, groups)
-    fig.suptitle(f"{period}: authoritative Jolliff-style target diagram", fontsize=16, y=.98)
+           xlabel="Signed centered RMSE*", ylabel="B*")
+    ax.grid(alpha=.2); _depth_legend(ax)
+    _add_authoritative_table(table_ax, groups, show_title=False, show_note=False)
+    fig.suptitle(f"{display_period} Target Diagram", fontsize=16, y=.98)
     fig.subplots_adjust(top=.90, bottom=.08, left=.05, right=.98, wspace=.16)
     fig.savefig(output, dpi=230, bbox_inches="tight"); plt.close(fig)
 
