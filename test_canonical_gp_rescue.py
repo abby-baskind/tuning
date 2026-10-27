@@ -14,7 +14,7 @@ OPTUNA_AVAILABLE = importlib.util.find_spec("optuna") is not None
 
 
 def synthetic_archive(count=12):
-    _, bounds, _ = cmo.canonical_search_space(Path("canonical_parameter_priors.csv"))
+    _, bounds, _ = cmo.canonical_search_space(Path("canonical_parameter_priors_nit.csv"))
     rows = []
     for index in range(count):
         fraction = index / max(count - 1, 1)
@@ -56,6 +56,27 @@ class GPRescuePureTests(unittest.TestCase):
         self.assertEqual(eligible["Run Name"].tolist(), ["good"])
         self.assertEqual(set(exclusions["Run Name"]), {"missing_parameter", "invalid"})
 
+    def test_bdenit_uses_historical_union_and_candidate_warning(self):
+        eligible = pd.DataFrame(
+            {
+                "Run Name": ["legacy", "current"],
+                "bdenit": [20.0, 1.0],
+            }
+        )
+        bounds = gpr.effective_bounds_table(eligible, {"bdenit": (1.0, 3.0)})
+        self.assertEqual(gpr.bounds_from_table(bounds)["bdenit"], (1.0, 20.0))
+        candidate = pd.DataFrame(
+            [{"Run Name": "GPR_200", "Trial Number": 200, "bdenit": 8.0}]
+        )
+        diagnostics = gpr.candidate_diagnostics(
+            candidate,
+            eligible,
+            effective_bounds={"bdenit": (1.0, 20.0)},
+            proposed_bounds={"bdenit": (1.0, 3.0)},
+        )
+        self.assertTrue(bool(diagnostics.at[0, "Manual Review Required"]))
+        self.assertIn("bdenit exceeds 3", diagnostics.at[0, "bdenit Structural Caution"])
+
 
 @unittest.skipUnless(OPTUNA_AVAILABLE, "Optuna not installed")
 class GPRescueOptunaTests(unittest.TestCase):
@@ -65,7 +86,7 @@ class GPRescueOptunaTests(unittest.TestCase):
         archive = synthetic_archive()
         archive.loc[0, "Run Name"] = "GPR_7"
         first_parameter = cmo.canonical_search_space(
-            Path("canonical_parameter_priors.csv")
+            Path("canonical_parameter_priors_nit.csv")
         )[1]
         parameter = next(iter(first_parameter))
         archive.loc[0, parameter] = first_parameter[parameter][0] - 0.25
@@ -74,7 +95,7 @@ class GPRescueOptunaTests(unittest.TestCase):
             study, imported, bounds, exclusions, fingerprint = gpr.prepare_study(
                 archive,
                 output_paths=paths,
-                priors_file=Path("canonical_parameter_priors.csv"),
+                priors_file=Path("canonical_parameter_priors_nit.csv"),
                 components_file=Path("canonical_mo_bio_components.csv"),
             )
             self.assertIsInstance(study.sampler, optuna.samplers.GPSampler)
@@ -89,13 +110,13 @@ class GPRescueOptunaTests(unittest.TestCase):
             gp_import = next(
                 trial for trial in study.trials if trial.user_attrs["Run Name"] == "GPR_7"
             )
-            self.assertEqual(gp_import.user_attrs["Origin"], "GP Rescue")
-            self.assertEqual(gp_import.user_attrs["Source Study"], gpr.DEFAULT_STUDY_NAME)
+            self.assertEqual(gp_import.user_attrs["Origin"], "GP")
+            self.assertEqual(gp_import.user_attrs["Source Study"], gpr.ARCHIVED_STUDY_NAME)
             self.assertEqual(gp_import.user_attrs["Source Trial Number"], 7.0)
             study_again, imported_again, _, _, fingerprint_again = gpr.prepare_study(
                 archive,
                 output_paths=paths,
-                priors_file=Path("canonical_parameter_priors.csv"),
+                priors_file=Path("canonical_parameter_priors_nit.csv"),
                 components_file=Path("canonical_mo_bio_components.csv"),
             )
             self.assertEqual(fingerprint_again, fingerprint)
@@ -113,7 +134,7 @@ class GPRescueOptunaTests(unittest.TestCase):
                 gpr.prepare_study(
                     expanded,
                     output_paths=paths,
-                    priors_file=Path("canonical_parameter_priors.csv"),
+                    priors_file=Path("canonical_parameter_priors_nit.csv"),
                     components_file=Path("canonical_mo_bio_components.csv"),
                 )
 

@@ -30,9 +30,17 @@ OBJECTIVE_VERSION = "canonical_mo_bio_ward_obs_error_chrp_pooled_v2"
 OBJECTIVE_COLUMNS = ("Canonical Cost", "Canonical Bottom pH Objective")
 COMPARABLE_COST_COLUMN = "PLT-Comparable Cost"
 CHRP_DIAGNOSTIC_COLUMN = "CHRP-Only Surface Nutrient Diagnostic"
-DEFAULT_STUDY_NAME = "model_calibration_bio_canonical_v2"
+HYPERVOLUME_REFERENCE_ATTR = "Hypervolume Reference Point"
+HYPERVOLUME_VERSION_ATTR = "Hypervolume Reference Version"
+ARCHIVED_V2_STUDY_NAME = "model_calibration_bio_canonical_v2"
+DEFAULT_STUDY_NAME = "model_calibration_bio_canonical_v2_nit"
+DEFAULT_DATABASE_NAME = "model_calibration_bio_canonical_v2_nit.db"
+DEFAULT_RUN_NAME_PREFIX = "CB2E1_"
+DEFAULT_ARTIFACT_NAMESPACE = "v2_nit"
+ARCHIVED_GP_MAX_TRIAL_NUMBER = 133
 DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_COMPONENTS_FILE = DEFAULT_PROJECT_ROOT / "canonical_mo_bio_components.csv"
+DEFAULT_PRIORS_FILE = DEFAULT_PROJECT_ROOT / "canonical_parameter_priors_nit.csv"
 DEFAULT_OPTIMIZATION_ROOT = Path.home() / "Desktop" / "Optimization"
 DEFAULT_COST_ROOT = Path.home() / "Desktop" / "COST_FILES"
 DEFAULT_OUTPUT_ROOT = DEFAULT_OPTIMIZATION_ROOT / "MO-BIO-CANONICAL"
@@ -54,12 +62,123 @@ EXPECTED_BIOLOGICAL_TRACERS = (
 )
 CANONICAL_ADVECTION_PAIR = ("Upstream3", "Centered4")
 
+OPTIMIZER_FAMILY_PREFIXES = (
+    ("CB2E1_", "Canonical nitrogen TPE"),
+    ("OPTUNA_BIO_CANONICAL_V2_", "Canonical v2 TPE"),
+    ("OPTUNA_BIO_CANONICAL_", "Canonical TPE"),
+    ("OPTUNA_BIO_MO_", "MO-BIO TPE"),
+    ("GPR_", "GP"),
+    ("OPTUNA_", "Legacy TPE"),
+    ("LHS", "LHS"),
+)
+
+
+@dataclass(frozen=True)
+class CanonicalStudyProfile:
+    """One explicit canonical study identity and its safe operating policy."""
+
+    key: str
+    study_name: str
+    database_name: str
+    priors_filename: str
+    run_name_prefix: str
+    artifact_namespace: str
+    writable: bool
+    description: str
+
+    def output_paths(self, root: Path) -> "CanonicalOutputPaths":
+        return CanonicalOutputPaths(
+            root,
+            database_name=self.database_name,
+            artifact_namespace=self.artifact_namespace,
+            study_writable=self.writable,
+        )
+
+    def priors_file(self, project_root: Path = DEFAULT_PROJECT_ROOT) -> Path:
+        return project_root / self.priors_filename
+
+
+CANONICAL_STUDY_PROFILES = {
+    "v2_archive": CanonicalStudyProfile(
+        key="v2_archive",
+        study_name=ARCHIVED_V2_STUDY_NAME,
+        database_name="model_calibration_bio_canonical_v2.db",
+        priors_filename="canonical_parameter_priors.csv",
+        run_name_prefix="OPTUNA_BIO_CANONICAL_V2_",
+        artifact_namespace="v2_archive",
+        writable=False,
+        description="Completed canonical v2 study; diagnostics only.",
+    ),
+    "nit": CanonicalStudyProfile(
+        key="nit",
+        study_name=DEFAULT_STUDY_NAME,
+        database_name=DEFAULT_DATABASE_NAME,
+        priors_filename="canonical_parameter_priors_nit.csv",
+        run_name_prefix=DEFAULT_RUN_NAME_PREFIX,
+        artifact_namespace=DEFAULT_ARTIFACT_NAMESPACE,
+        writable=True,
+        description="Active nitrogen-expanded canonical v2 search space.",
+    ),
+}
+ACTIVE_CANONICAL_PROFILE = "nit"
+
+
+def canonical_study_profile(key: str = ACTIVE_CANONICAL_PROFILE) -> CanonicalStudyProfile:
+    """Return a maintained profile or fail with the available choices."""
+
+    try:
+        return CANONICAL_STUDY_PROFILES[key]
+    except KeyError as error:
+        raise ValueError(
+            f"Unknown canonical study profile {key!r}; choose from "
+            f"{sorted(CANONICAL_STUDY_PROFILES)}"
+        ) from error
+
+
+def optimizer_family(run_name: Any) -> str:
+    """Classify run provenance using stable, most-specific prefixes."""
+
+    text = str(run_name)
+    for prefix, label in OPTIMIZER_FAMILY_PREFIXES:
+        if text.startswith(prefix):
+            return label
+    return "Historical/manual"
+
+
+def inherit_hypervolume_reference(source_study: Any, target_study: Any) -> list[float]:
+    """Copy the frozen reporting reference without changing either objective."""
+
+    source = source_study.user_attrs.get(HYPERVOLUME_REFERENCE_ATTR)
+    if source is None:
+        raise ValueError(
+            f"Source study {source_study.study_name!r} has no frozen hypervolume reference"
+        )
+    reference = [float(value) for value in source]
+    if len(reference) != 2 or not np.isfinite(reference).all():
+        raise ValueError("The source hypervolume reference must contain two finite values")
+    stored = target_study.user_attrs.get(HYPERVOLUME_REFERENCE_ATTR)
+    if stored is None:
+        target_study.set_user_attr(HYPERVOLUME_REFERENCE_ATTR, reference)
+        version = source_study.user_attrs.get(HYPERVOLUME_VERSION_ATTR)
+        if version is not None:
+            target_study.set_user_attr(HYPERVOLUME_VERSION_ATTR, version)
+    elif [float(value) for value in stored] != reference:
+        raise ValueError("Source and target studies have different hypervolume references")
+    return reference
+
 
 @dataclass(frozen=True)
 class CanonicalOutputPaths:
     """All canonical artifacts live below one root, separate from MO-BIO."""
 
     root: Path
+    database_name: str = DEFAULT_DATABASE_NAME
+    artifact_namespace: str | None = DEFAULT_ARTIFACT_NAMESPACE
+    study_writable: bool = True
+
+    def _study_subdirectory(self, parent: str) -> Path:
+        directory = self.root / parent
+        return directory / self.artifact_namespace if self.artifact_namespace else directory
 
     @property
     def audit_directory(self) -> Path:
@@ -71,7 +190,7 @@ class CanonicalOutputPaths:
 
     @property
     def candidate_directory(self) -> Path:
-        return self.root / "candidates"
+        return self._study_subdirectory("candidates")
 
     @property
     def candidate_input_directory(self) -> Path:
@@ -89,7 +208,7 @@ class CanonicalOutputPaths:
 
     @property
     def figure_directory(self) -> Path:
-        return self.root / "figures"
+        return self._study_subdirectory("figures")
 
     @property
     def optuna_directory(self) -> Path:
@@ -97,7 +216,7 @@ class CanonicalOutputPaths:
 
     @property
     def provenance_directory(self) -> Path:
-        return self.root / "provenance"
+        return self._study_subdirectory("provenance")
 
     @property
     def quality_directory(self) -> Path:
@@ -149,7 +268,7 @@ class CanonicalOutputPaths:
 
     @property
     def study_database(self) -> Path:
-        return self.optuna_directory / "model_calibration_bio_canonical_v2.db"
+        return self.optuna_directory / self.database_name
 
     @property
     def historical_import_file(self) -> Path:
@@ -1589,6 +1708,12 @@ def create_or_load_canonical_study(
 ) -> tuple[Any, pd.DataFrame, dict[str, tuple[float, float]], dict[str, Sequence[Any]], str]:
     """Load the isolated canonical study with full compatibility checks."""
 
+    if not output_paths.study_writable:
+        raise ValueError(
+            f"Study database {output_paths.study_database.name!r} is archived and read-only "
+            "in this workflow. Use direct diagnostic loading instead of a write mode."
+        )
+
     try:
         import optuna  # noqa: F401
     except ModuleNotFoundError as error:
@@ -1662,15 +1787,41 @@ def prepare_study(
             correction_audit, output_paths.correction_audit_file, index=False
         )
     valid = corrected.loc[corrected["Objective Status"].eq("valid")].copy()
+    valid["Evidence Origin"] = valid["Run Name"].map(optimizer_family)
     valid["Source Study"] = None
     valid["Source Trial Number"] = np.nan
     valid["Generation Sampler"] = None
     gp_mask = valid["Run Name"].astype(str).str.startswith("GPR_")
-    valid.loc[gp_mask, "Source Study"] = "gp_canonical_rescue_v1"
-    valid.loc[gp_mask, "Generation Sampler"] = "GPSampler"
-    valid.loc[gp_mask, "Source Trial Number"] = pd.to_numeric(
+    gp_numbers = pd.to_numeric(
         valid.loc[gp_mask, "Run Name"].astype(str).str.extract(
             r"^GPR_(\d+)", expand=False
+        ),
+        errors="coerce",
+    )
+    valid.loc[gp_mask, "Source Study"] = np.where(
+        gp_numbers.le(ARCHIVED_GP_MAX_TRIAL_NUMBER),
+        "gp_canonical_rescue_v1",
+        "gp_canonical_nit_v1",
+    )
+    valid.loc[gp_mask, "Generation Sampler"] = "GPSampler"
+    valid.loc[gp_mask, "Source Trial Number"] = gp_numbers
+    nit_mask = valid["Run Name"].astype(str).str.startswith(DEFAULT_RUN_NAME_PREFIX)
+    valid.loc[nit_mask, "Source Study"] = DEFAULT_STUDY_NAME
+    valid.loc[nit_mask, "Generation Sampler"] = "TPESampler"
+    valid.loc[nit_mask, "Source Trial Number"] = pd.to_numeric(
+        valid.loc[nit_mask, "Run Name"].astype(str).str.extract(
+            rf"^{re.escape(DEFAULT_RUN_NAME_PREFIX)}(\d+)", expand=False
+        ),
+        errors="coerce",
+    )
+    archived_v2_mask = valid["Run Name"].astype(str).str.startswith(
+        "OPTUNA_BIO_CANONICAL_V2_"
+    )
+    valid.loc[archived_v2_mask, "Source Study"] = ARCHIVED_V2_STUDY_NAME
+    valid.loc[archived_v2_mask, "Generation Sampler"] = "TPESampler"
+    valid.loc[archived_v2_mask, "Source Trial Number"] = pd.to_numeric(
+        valid.loc[archived_v2_mask, "Run Name"].astype(str).str.extract(
+            r"^OPTUNA_BIO_CANONICAL_V2_(\d+)", expand=False
         ),
         errors="coerce",
     )
@@ -1684,13 +1835,12 @@ def prepare_study(
         objective_version=OBJECTIVE_VERSION,
         numeric_import_policy="observed_support",
         origin_prefixes={
-            "GPR_": "GP Rescue",
-            "OPTUNA_BIO_CANONICAL_": "Canonical TPE",
-            "OPTUNA_": "Previous optimizer",
+            prefix: label for prefix, label in OPTIMIZER_FAMILY_PREFIXES
         },
         trial_user_attr_columns=(
             COMPARABLE_COST_COLUMN,
             CHRP_DIAGNOSTIC_COLUMN,
+            "Evidence Origin",
             "Source Study",
             "Source Trial Number",
             "Generation Sampler",
@@ -1700,6 +1850,7 @@ def prepare_study(
     study.set_user_attr("Historical Import Last Updated UTC", cpu.utc_now_text())
     study.set_user_attr("Canonical Output Root", str(output_paths.root))
     study.set_user_attr("Canonical Component Count", 12)
+    study.set_user_attr("Study Artifact Namespace", output_paths.artifact_namespace)
     study.set_user_attr("CHRP Policy", "pooled equal-weight collocated pairs")
     study.set_user_attr(
         "Observation Population Policy", "standard annual fingerprint"
@@ -1734,7 +1885,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--priors-file",
         type=Path,
-        default=DEFAULT_PROJECT_ROOT / "canonical_parameter_priors.csv",
+        default=DEFAULT_PRIORS_FILE,
     )
     parser.add_argument(
         "--match-priors-file",

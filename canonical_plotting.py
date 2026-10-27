@@ -14,9 +14,23 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 from matplotlib import pyplot as plt
+from matplotlib.lines import Line2D
+
+import canonical_mo_bio as cmo
 
 
 UPPER_BAY_STATIONS = {"PD", "BR", "CP"}
+OPTIMIZER_FAMILY_COLORS = {
+    "Canonical nitrogen TPE": "#CC79A7",
+    "Canonical v2 TPE": "#6F4EAF",
+    "Canonical TPE": "#009E73",
+    "MO-BIO TPE": "#E69F00",
+    "GP": "#D55E00",
+    "Legacy TPE": "#0072B2",
+    "LHS": "#56B4E9",
+    "Historical/manual": "#999999",
+    "Unknown": "#999999",
+}
 
 
 def _finish(fig, output: Path | None, *, dpi: int = 220) -> None:
@@ -26,6 +40,16 @@ def _finish(fig, output: Path | None, *, dpi: int = 220) -> None:
         fig.savefig(output, dpi=dpi, bbox_inches="tight")
     plt.show()
     plt.close(fig)
+
+
+def _trial_optimizer_family(trial: Any) -> str:
+    family = trial.user_attrs.get("Evidence Origin")
+    if family:
+        return str(family)
+    run_name = trial.user_attrs.get(
+        "Actual Run Name", trial.user_attrs.get("Run Name", "")
+    )
+    return cmo.optimizer_family(run_name)
 
 
 def _heatmap(
@@ -94,6 +118,89 @@ def plot_pareto_fronts(
     ax.grid(alpha=0.25, linestyle="--")
     ax.legend(fontsize=9)
     _finish(fig, output)
+
+
+def optimizer_family_objective_space(
+    archive: pd.DataFrame,
+    objective_columns: Sequence[str],
+    *,
+    maximum_rank: int,
+    output: Path | None = None,
+) -> pd.DataFrame:
+    """Show optimizer provenance, model year, and Pareto status together."""
+
+    cost, bottom_ph = objective_columns
+    required = ["Run Name", cost, bottom_ph, "Pareto Rank"]
+    missing = sorted(set(required).difference(archive.columns))
+    if missing:
+        raise ValueError(f"Optimizer-family plot is missing columns: {missing}")
+    data = archive.copy()
+    data["Evidence Origin"] = data.get(
+        "Evidence Origin",
+        data["Run Name"].map(cmo.optimizer_family),
+    ).fillna("Historical/manual")
+    model_year = data.get(
+        "dstart_year", pd.Series(np.nan, index=data.index, dtype=float)
+    )
+    data["Model Year"] = pd.to_numeric(model_year, errors="coerce")
+    data["Pareto Rank"] = pd.to_numeric(data["Pareto Rank"], errors="coerce")
+    data = data.dropna(subset=[cost, bottom_ph, "Pareto Rank"])
+    years = sorted(data["Model Year"].dropna().astype(int).unique())
+    markers = ["o", "s", "^", "D", "P", "X"]
+    year_markers = {year: markers[index % len(markers)] for index, year in enumerate(years)}
+
+    fig, ax = plt.subplots(figsize=(12, 8))
+    for (family, year), rows in data.groupby(["Evidence Origin", "Model Year"], dropna=False):
+        marker = year_markers.get(int(year), "o") if pd.notna(year) else "o"
+        ax.scatter(
+            rows[cost], rows[bottom_ph],
+            color=OPTIMIZER_FAMILY_COLORS.get(str(family), "#999999"),
+            marker=marker, s=48, alpha=0.7, edgecolors="none", zorder=2,
+        )
+    near = data["Pareto Rank"].between(1, maximum_rank)
+    exact = data["Pareto Rank"].eq(0)
+    ax.scatter(
+        data.loc[near, cost], data.loc[near, bottom_ph],
+        facecolors="none", edgecolors="black", linewidths=1.2, s=105,
+        label=f"Near-Pareto ranks 1–{maximum_rank}", zorder=3,
+    )
+    ax.scatter(
+        data.loc[exact, cost], data.loc[exact, bottom_ph],
+        facecolors="none", edgecolors="black", marker="*", linewidths=1.5,
+        s=230, label="Pareto rank 0", zorder=4,
+    )
+    family_handles = [
+        Line2D([0], [0], marker="o", linestyle="none", markersize=7,
+               markerfacecolor=color, markeredgecolor="none", label=family)
+        for family, color in OPTIMIZER_FAMILY_COLORS.items()
+        if family in set(data["Evidence Origin"].astype(str))
+    ]
+    year_handles = [
+        Line2D([0], [0], marker=marker, linestyle="none", color="0.3",
+               markersize=7, label=str(year))
+        for year, marker in year_markers.items()
+    ]
+    status_handles = [
+        Line2D([0], [0], marker="o", linestyle="none", markersize=10,
+               markerfacecolor="none", markeredgecolor="black",
+               label=f"Near-Pareto ranks 1–{maximum_rank}"),
+        Line2D([0], [0], marker="*", linestyle="none", markersize=13,
+               markerfacecolor="none", markeredgecolor="black",
+               label="Pareto rank 0"),
+    ]
+    first_legend = ax.legend(handles=family_handles, title="Optimizer family",
+                             fontsize=8, loc="upper right")
+    ax.add_artist(first_legend)
+    ax.legend(handles=[*year_handles, *status_handles], title="Year / Pareto status",
+              fontsize=8, loc="lower left")
+    ax.set(
+        xlabel=f"{cost} (lower is better)",
+        ylabel=f"{bottom_ph} (lower is better)",
+        title="Canonical objective space by optimizer family",
+    )
+    ax.grid(alpha=0.25, linestyle="--")
+    _finish(fig, output)
+    return data[["Run Name", "Evidence Origin", "Model Year", "Pareto Rank", cost, bottom_ph]]
 
 
 def objective_distributions(
@@ -727,14 +834,17 @@ def optimization_progress(
     if not trials:
         return pd.DataFrame()
     states = pd.Series([trial.state.name for trial in trials]).value_counts()
-    origins = pd.Series([trial.user_attrs.get("Origin", "Unknown") for trial in trials]).value_counts()
+    origins = pd.Series([_trial_optimizer_family(trial) for trial in trials]).value_counts()
     complete = [trial for trial in trials if trial.state == optuna.trial.TrialState.COMPLETE
                 and trial.values is not None and len(trial.values) >= 2
                 and np.isfinite(trial.values[:2]).all()]
     fig, axes = plt.subplots(1, 2, figsize=(13, 4))
     axes[0].bar(states.index, states.values, color="steelblue")
     axes[0].set(ylabel="Trials", title="Canonical study trial states")
-    axes[1].bar(origins.index.astype(str), origins.values, color="seagreen")
+    axes[1].bar(
+        origins.index.astype(str), origins.values,
+        color=[OPTIMIZER_FAMILY_COLORS.get(str(origin), "#999999") for origin in origins.index],
+    )
     axes[1].set(ylabel="Trials", title="Historical versus generated trials")
     axes[1].tick_params(axis="x", rotation=25)
     _finish(fig, None if output_directory is None else output_directory / "canonical_trial_states.png")
@@ -758,7 +868,7 @@ def optimization_progress(
             f"Best {objective_columns[0]}": observed[:, 0].min(),
             f"Best {objective_columns[1]}": observed[:, 1].min(),
             "Pareto Hypervolume": _hypervolume_2d(observed, reference),
-            "Origin": trial.user_attrs.get("Origin", "Unknown"),
+            "Evidence Origin": _trial_optimizer_family(trial),
         })
     progress = pd.DataFrame(records)
     fig, axes = plt.subplots(1, 2, figsize=(15, 5))
@@ -770,6 +880,15 @@ def optimization_progress(
     axes[1].plot(progress["Trial Number"], progress["Pareto Hypervolume"], color="seagreen")
     axes[1].set(xlabel="Completed trial number", ylabel="Dominated hypervolume", title="Pareto-front progress")
     axes[1].grid(alpha=0.25)
+    active = progress["Evidence Origin"].eq("Canonical nitrogen TPE")
+    if active.any():
+        first_active = int(progress.loc[active, "Trial Number"].min())
+        for axis in axes:
+            axis.axvline(first_active, color=OPTIMIZER_FAMILY_COLORS["Canonical nitrogen TPE"],
+                         linestyle="--", linewidth=1.4, alpha=0.85)
+        axes[0].text(first_active, axes[0].get_ylim()[1], " first CB2E1",
+                     color=OPTIMIZER_FAMILY_COLORS["Canonical nitrogen TPE"],
+                     fontsize=8, va="top", ha="left")
     _finish(fig, None if output_directory is None else output_directory / "canonical_optimization_progress.png")
     return progress
 

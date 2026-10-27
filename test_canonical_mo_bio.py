@@ -15,6 +15,9 @@ from canonical_mo_bio import (
     calculate_component,
     canonical_objective_exclusions,
     canonical_search_space,
+    canonical_study_profile,
+    inherit_hypervolume_reference,
+    optimizer_family,
     parse_tracer_advection,
     evaluate_cost_file,
     load_component_specs,
@@ -252,13 +255,65 @@ class CanonicalMoBioTests(unittest.TestCase):
         paths = CanonicalOutputPaths(Path("/tmp/MO-BIO-CANONICAL"))
         self.assertEqual(
             paths.study_database,
-            Path("/tmp/MO-BIO-CANONICAL/optuna/model_calibration_bio_canonical_v2.db"),
+            Path("/tmp/MO-BIO-CANONICAL/optuna/model_calibration_bio_canonical_v2_nit.db"),
         )
         self.assertNotIn("/MO-BIO/", str(paths.study_database))
         self.assertIn("canonical", OBJECTIVE_VERSION)
         self.assertEqual(
             paths.continuation_manifest_file(2006),
-            Path("/tmp/MO-BIO-CANONICAL/candidates/continuations/2006/continuation_manifest.csv"),
+            Path("/tmp/MO-BIO-CANONICAL/candidates/v2_nit/continuations/2006/continuation_manifest.csv"),
+        )
+
+    def test_archived_profile_is_explicitly_nonwritable(self):
+        profile = canonical_study_profile("v2_archive")
+        paths = profile.output_paths(Path("/tmp/MO-BIO-CANONICAL"))
+        self.assertFalse(profile.writable)
+        self.assertFalse(paths.study_writable)
+        self.assertEqual(paths.study_database.name, "model_calibration_bio_canonical_v2.db")
+
+    def test_nit_prior_file_has_the_approved_sixteen_parameter_space(self):
+        _, numeric, categorical = canonical_search_space(
+            Path("canonical_parameter_priors_nit.csv")
+        )
+        self.assertEqual(len(numeric), 16)
+        self.assertEqual(numeric["bgamma7"], (0.1, 0.3))
+        self.assertEqual(numeric["bnit"], (0.05, 0.2))
+        self.assertEqual(numeric["bdenit"], (1.0, 3.0))
+        self.assertIn("reg2", numeric)
+        self.assertIn("bgamma4", numeric)
+        self.assertEqual(categorical, {})
+
+    def test_optimizer_families_use_the_most_specific_prefix(self):
+        self.assertEqual(optimizer_family("CB2E1_140"), "Canonical nitrogen TPE")
+        self.assertEqual(
+            optimizer_family("OPTUNA_BIO_CANONICAL_V2_136"),
+            "Canonical v2 TPE",
+        )
+        self.assertEqual(optimizer_family("OPTUNA_BIO_MO_110"), "MO-BIO TPE")
+        self.assertEqual(optimizer_family("GPR_134"), "GP")
+        self.assertEqual(optimizer_family("hand_tuned"), "Historical/manual")
+
+    def test_hypervolume_reference_is_inherited_without_recalculation(self):
+        class Study:
+            def __init__(self, name, attrs):
+                self.study_name = name
+                self.user_attrs = dict(attrs)
+
+            def set_user_attr(self, key, value):
+                self.user_attrs[key] = value
+
+        source = Study(
+            "archive",
+            {
+                "Hypervolume Reference Point": [12.0, 3.0],
+                "Hypervolume Reference Version": "canonical_shared_v1",
+            },
+        )
+        target = Study("nit", {})
+        inherited = inherit_hypervolume_reference(source, target)
+        self.assertEqual(inherited, [12.0, 3.0])
+        self.assertEqual(
+            target.user_attrs["Hypervolume Reference Point"], [12.0, 3.0]
         )
 
     def test_current_prior_file_defines_a_valid_search_space(self):

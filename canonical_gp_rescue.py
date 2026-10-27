@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from typing import Any, Mapping, Sequence
 
@@ -23,11 +24,14 @@ import candidate_parameter_utils as cpu
 import canonical_mo_bio as cmo
 
 
-DEFAULT_STUDY_NAME = "gp_canonical_rescue_v1"
+ARCHIVED_STUDY_NAME = "gp_canonical_rescue_v1"
+DEFAULT_STUDY_NAME = "gp_canonical_nit_v1"
 DEFAULT_OUTPUT_ROOT = Path.home() / "Desktop" / "Optimization" / "GP-CANONICAL"
-DATABASE_NAME = "gp_canonical_rescue_v1.db"
+DATABASE_NAME = "gp_canonical_nit_v1.db"
 RUN_NAME_PREFIX = "GPR_"
 ORIGIN = "GP Rescue"
+ARTIFACT_NAMESPACE = "nit"
+CANONICAL_COMPANION_STUDY = cmo.DEFAULT_STUDY_NAME
 N_STARTUP_TRIALS = 10
 SUPPORTED_OPTUNA_PREFIX = "4.9."
 HYPERVOLUME_ATTR = "Hypervolume Reference Point"
@@ -38,6 +42,12 @@ HYPERVOLUME_VERSION = "canonical_shared_v1"
 @dataclass(frozen=True)
 class GPRescueOutputPaths:
     root: Path
+    database_name: str = DATABASE_NAME
+    artifact_namespace: str | None = ARTIFACT_NAMESPACE
+
+    def _study_subdirectory(self, parent: str) -> Path:
+        directory = self.root / parent
+        return directory / self.artifact_namespace if self.artifact_namespace else directory
 
     @property
     def audit_directory(self) -> Path:
@@ -45,7 +55,7 @@ class GPRescueOutputPaths:
 
     @property
     def candidate_directory(self) -> Path:
-        return self.root / "candidates"
+        return self._study_subdirectory("candidates")
 
     @property
     def candidate_input_directory(self) -> Path:
@@ -57,7 +67,7 @@ class GPRescueOutputPaths:
 
     @property
     def figure_directory(self) -> Path:
-        return self.root / "figures"
+        return self._study_subdirectory("figures")
 
     @property
     def optuna_directory(self) -> Path:
@@ -65,15 +75,15 @@ class GPRescueOutputPaths:
 
     @property
     def study_database(self) -> Path:
-        return self.optuna_directory / DATABASE_NAME
+        return self.optuna_directory / self.database_name
 
     @property
     def provenance_directory(self) -> Path:
-        return self.root / "provenance"
+        return self._study_subdirectory("provenance")
 
     @property
     def quality_directory(self) -> Path:
-        return self.root / "quality_control"
+        return self._study_subdirectory("quality_control")
 
     @property
     def effective_bounds_file(self) -> Path:
@@ -252,6 +262,7 @@ def sampler_settings(seed: int) -> dict[str, Any]:
         "candidate_batch_size": 1,
         "historical_numeric_import_policy": "historical_union",
         "objective_version": cmo.OBJECTIVE_VERSION,
+        "canonical_companion_study": CANONICAL_COMPANION_STUDY,
         "cost_aggregation": "sum_weighted_components_divided_by_12",
         "chrp_policy": "pool_equal_weight_pairs",
     }
@@ -332,6 +343,7 @@ def create_or_load_study(
         "Historical Numeric Import Policy": "historical_union",
         "Effective Numeric Bounds": frozen_bounds,
         "Categorical Choices": {key: list(value) for key, value in sorted(categorical_choices.items())},
+        "Canonical Companion Study": CANONICAL_COMPANION_STUDY,
         "Parameter Priors SHA256": cpu.file_sha256(priors_file),
         "Canonical Components SHA256": cpu.file_sha256(components_file),
     }
@@ -442,22 +454,30 @@ def prepare_study(
     priors, proposed_bounds, categorical_choices = cmo.canonical_search_space(priors_file)
     corrected, issues, correction_audit = corrected_archive(archive, priors, corrections_file)
     eligible, exclusions = eligible_archive(corrected, proposed_bounds, categorical_choices)
+    eligible["Evidence Origin"] = eligible["Run Name"].map(cmo.optimizer_family)
     eligible["Source Study"] = None
     eligible["Source Trial Number"] = np.nan
     eligible["Generation Sampler"] = None
     gp_mask = eligible["Run Name"].astype(str).str.startswith(RUN_NAME_PREFIX)
-    eligible.loc[gp_mask, "Source Study"] = DEFAULT_STUDY_NAME
-    eligible.loc[gp_mask, "Generation Sampler"] = "GPSampler"
-    eligible.loc[gp_mask, "Source Trial Number"] = pd.to_numeric(
-        eligible.loc[gp_mask, "Run Name"].astype(str).str.extract(r"^GPR_(\d+)", expand=False),
+    gp_numbers = pd.to_numeric(
+        eligible.loc[gp_mask, "Run Name"].astype(str).str.extract(
+            r"^GPR_(\d+)", expand=False
+        ),
         errors="coerce",
     )
-    tpe_mask = eligible["Run Name"].astype(str).str.startswith("OPTUNA_BIO_CANONICAL_V2_")
-    eligible.loc[tpe_mask, "Source Study"] = cmo.DEFAULT_STUDY_NAME
+    eligible.loc[gp_mask, "Source Study"] = np.where(
+        gp_numbers.le(cmo.ARCHIVED_GP_MAX_TRIAL_NUMBER),
+        ARCHIVED_STUDY_NAME,
+        DEFAULT_STUDY_NAME,
+    )
+    eligible.loc[gp_mask, "Generation Sampler"] = "GPSampler"
+    eligible.loc[gp_mask, "Source Trial Number"] = gp_numbers
+    tpe_mask = eligible["Run Name"].astype(str).str.startswith(cmo.DEFAULT_RUN_NAME_PREFIX)
+    eligible.loc[tpe_mask, "Source Study"] = CANONICAL_COMPANION_STUDY
     eligible.loc[tpe_mask, "Generation Sampler"] = "TPESampler"
     eligible.loc[tpe_mask, "Source Trial Number"] = pd.to_numeric(
         eligible.loc[tpe_mask, "Run Name"].astype(str).str.extract(
-            r"^OPTUNA_BIO_CANONICAL_V2_(\d+)", expand=False
+            rf"^{re.escape(cmo.DEFAULT_RUN_NAME_PREFIX)}(\d+)", expand=False
         ),
         errors="coerce",
     )
@@ -514,13 +534,12 @@ def prepare_study(
         objective_version=cmo.OBJECTIVE_VERSION,
         numeric_import_policy="candidate_bounds",
         origin_prefixes={
-            RUN_NAME_PREFIX: ORIGIN,
-            "OPTUNA_BIO_CANONICAL_": "Canonical TPE",
-            "OPTUNA_": "Previous optimizer",
+            prefix: label for prefix, label in cmo.OPTIMIZER_FAMILY_PREFIXES
         },
         trial_user_attr_columns=(
             cmo.COMPARABLE_COST_COLUMN,
             cmo.CHRP_DIAGNOSTIC_COLUMN,
+            "Evidence Origin",
             "Source Study",
             "Source Trial Number",
             "Generation Sampler",
@@ -585,6 +604,7 @@ def candidate_diagnostics(
     rows: list[dict[str, Any]] = []
     parameters = list(effective_bounds)
     usable = archive.dropna(subset=[parameter for parameter in parameters if parameter in archive.columns]).copy()
+    archived_names = set(archive.get("Run Name", pd.Series(dtype=str)).astype(str))
     for _, candidate in candidates.iterrows():
         nearest_name = None
         nearest_distance = np.nan
@@ -604,6 +624,20 @@ def candidate_diagnostics(
             for parameter, bounds in proposed_bounds.items()
             if not (float(bounds[0]) <= float(candidate[parameter]) <= float(bounds[1]))
         ]
+        outside_details = [
+            f"{parameter}={float(candidate[parameter]):.6g} "
+            f"(TPE {float(proposed_bounds[parameter][0]):.6g}–"
+            f"{float(proposed_bounds[parameter][1]):.6g})"
+            for parameter in outside
+        ]
+        bdenit_value = pd.to_numeric(
+            pd.Series([candidate.get("bdenit")]), errors="coerce"
+        ).iloc[0]
+        bdenit_caution = (
+            "CAUTION: bdenit exceeds 3 under the post-change model code"
+            if np.isfinite(bdenit_value) and float(bdenit_value) > 3.0
+            else ""
+        )
         rows.append(
             {
                 "Run Name": candidate["Run Name"],
@@ -611,7 +645,11 @@ def candidate_diagnostics(
                 "Nearest Existing Run": nearest_name,
                 "Normalized Nearest Distance": nearest_distance,
                 "Exact Duplicate": exact,
+                "Run Name Collision": str(candidate["Run Name"]) in archived_names,
                 "Outside Original Proposed Bounds": "; ".join(outside),
+                "Outside-Bound Details": "; ".join(outside_details),
+                "bdenit Structural Caution": bdenit_caution,
+                "Manual Review Required": bool(outside),
             }
         )
     return pd.DataFrame(rows)
@@ -656,13 +694,23 @@ def generate_candidate(
             effective_bounds=effective_bounds,
             proposed_bounds=proposed_bounds,
         )
-        if not bool(diagnostics.iloc[0]["Exact Duplicate"]):
+        if not bool(
+            diagnostics.iloc[0]["Exact Duplicate"]
+            or diagnostics.iloc[0]["Run Name Collision"]
+        ):
             return candidate, diagnostics
         trial_number = int(candidate.iloc[0]["Trial Number"])
         live = optuna.trial.Trial(study, study.trials[trial_number]._trial_id)
-        live.set_user_attr("Rejection Reason", "exact existing parameter configuration")
+        reason = (
+            "run name already exists in archive"
+            if bool(diagnostics.iloc[0]["Run Name Collision"])
+            else "exact existing parameter configuration"
+        )
+        live.set_user_attr("Rejection Reason", reason)
         study.tell(trial_number, state=optuna.trial.TrialState.FAIL)
-    raise RuntimeError("GPSampler repeatedly proposed exact existing configurations")
+    raise RuntimeError(
+        "GPSampler repeatedly proposed an existing configuration or run name"
+    )
 
 
 def register_results(

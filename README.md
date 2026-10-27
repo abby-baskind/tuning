@@ -17,8 +17,8 @@ against those local archives.
 |---|---|---|
 | Multi-objective biological tuning | `CandidateParameterSetsBio_MultiObjectiveTPE.ipynb` | `candidate_parameter_utils.py`, `parameter_priors.csv`, `MULTIOBJECTIVE_TPE_GUIDE.md` |
 | Canonical biological objective audit | `canonical_mo_bio.py` | `canonical_mo_bio_components.csv`, `CANONICAL_MO_BIO_GUIDE.md` |
-| Canonical multi-objective biological tuning | `CandidateParameterSetsBio_Canonical.ipynb` | `canonical_mo_bio.py`, `canonical_plotting.py`, `candidate_parameter_utils.py`, `canonical_parameter_priors.csv` |
-| Canonical GP rescue tuning | `CandidateParameterSetsBio_Canonical_GP.ipynb` | `canonical_gp_rescue.py`, `GP_CANONICAL_RESCUE_GUIDE.md`, shared canonical v2 archive |
+| Canonical multi-objective biological tuning | `CandidateParameterSetsBio_Canonical.ipynb` | `canonical_mo_bio.py`, `canonical_plotting.py`, `candidate_parameter_utils.py`, `canonical_parameter_priors_nit.csv` |
+| Canonical nitrogen GP tuning | `CandidateParameterSetsBio_Canonical_GP.ipynb` | `canonical_gp_rescue.py`, `GP_CANONICAL_RESCUE_GUIDE.md`, shared canonical archive |
 | Constrained physical tuning | `CandidateParameterSetsPhysical.ipynb` | `physical_candidate_utils.py`, `physical_tuning_spec.toml`, `PHYSICAL_TUNING_GUIDE.md` |
 | Cost calculation | `cost_function_v2.ipynb` | `run_cost_batch.sh`, `cost_runs.csv`, `cost_analysis_history.csv` |
 | Multi-year model skill | `OPTUNA_66_skill_analysis.ipynb` | `model_skill_metrics.py`, `skill_priority_weights.csv` |
