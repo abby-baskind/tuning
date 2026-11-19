@@ -279,6 +279,8 @@ candidate in the PHYS run map.
 
 - Loads existing `RUNNING` trial parameters.
 - Builds optics and sediment files in memory.
+- Overrides biological `AKT_BAK` to `15*5.0d-7 m2/s`, matching the physical
+  temperature and salinity background vertical diffusivity.
 - Validates every replacement before writing.
 - Writes to `CANDIDATE_OUTPUT_DIR`.
 - Refuses to replace existing files unless overwrite is explicitly enabled.
@@ -290,7 +292,8 @@ templates can be managed together.
 ### `write_continuation_inputs`
 
 - Reads only `planned` continuation rows from the Excel transition worksheet.
-- Reproduces archived biological values represented by the two templates.
+- Reproduces archived biological values represented by the two templates,
+  except for the required `AKT_BAK == 15*5.0d-7` consistency override.
 - Writes under `candidates/continuations/<target year>/input_files/`.
 - Records the source run as the intended initialization source.
 - Creates no Optuna trial and does not change current priors or bounds.

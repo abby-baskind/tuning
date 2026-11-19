@@ -34,6 +34,8 @@ SCALES = {"linear", "log", "categorical"}
 CORRECTION_ACTIONS = {"replace", "accept", "set_missing", "exclude_run", "unresolved"}
 TRANSITION_ACTIONS = {"continuation", "backcast"}
 TRANSITION_STATUSES = {"planned", "inputs_written", "submitted", "complete", "cancelled"}
+BIOLOGICAL_AKT_BAK = 5.0e-7
+BIOLOGICAL_AKT_BAK_ROMS_TOKEN = "5.0d-7"
 TRANSITION_COLUMNS = [
     "Action",
     "Source Run",
@@ -1004,13 +1006,19 @@ def replace_repeated_tracer_value(
     keyword: str,
     value: float,
     tracer_count: int,
+    *,
+    roms_value_token: str | None = None,
 ) -> str:
     """Replace one ROMS ``count * value`` tracer line."""
 
+    value_token = roms_value_token or format_roms_value(value)
+    number_pattern = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[dDeE][-+]?\d+)?"
+    if re.fullmatch(number_pattern, value_token) is None:
+        raise ValueError(f"Invalid ROMS numeric token {value_token!r}")
     pattern = rf"^(\s*{re.escape(keyword)}\s*==\s*{tracer_count}\s*\*\s*)([^\s!]+)"
     updated, count = re.subn(
         pattern,
-        rf"\g<1>{format_roms_value(value)}",
+        rf"\g<1>{value_token}",
         text,
         count=1,
         flags=re.MULTILINE,
@@ -1137,7 +1145,7 @@ def build_candidate_input_texts(
     biological_tracer_count: int,
     remote_sediment_directory: str,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Build validated candidate input text in memory without writing files."""
+    """Build validated candidate inputs with uniform tracer background mixing."""
 
     optics_source = Path(optics_template).read_text()
     sediment_source = Path(sediment_template).read_text()
@@ -1163,6 +1171,17 @@ def build_candidate_input_texts(
             sediment = replace_indexed_or_scalar_parameter(
                 sediment, parameter, float(candidate[parameter])
             )
+
+        # Keep all biological tracers consistent with the physical temperature
+        # and salinity background vertical diffusivity.  This is an explicit
+        # generation policy, not a value inherited from the source template.
+        optics = replace_repeated_tracer_value(
+            optics,
+            "AKT_BAK",
+            BIOLOGICAL_AKT_BAK,
+            biological_tracer_count,
+            roms_value_token=BIOLOGICAL_AKT_BAK_ROMS_TOKEN,
+        )
 
         if biological_tnu2_parameter in candidate or biological_tnu2_parameter in fixed_values:
             tnu2_value = candidate.get(
@@ -2911,7 +2930,10 @@ def ask_candidate_trials(
         trial = study.ask()
         run_name = f"{run_name_prefix}{trial.number}{run_name_suffix}"
         trial.set_user_attr("Run Name", run_name)
-        trial.set_user_attr("Origin", origin)
+        # Preserve provenance attached to an explicitly queued trial.  Ordinary
+        # sampler-created trials have no Origin and retain the supplied default.
+        if "Origin" not in trial.user_attrs:
+            trial.set_user_attr("Origin", origin)
         trial.set_user_attr("Objective Version", objective_version)
         for key, value in (trial_user_attrs or {}).items():
             trial.set_user_attr(str(key), value)

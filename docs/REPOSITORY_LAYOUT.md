@@ -6,7 +6,7 @@ interactive notebooks, command-line interfaces, documentation, and tests.
 ```text
 config/       Editable scientific CSV and TOML inputs
 docs/         Authoritative workflow and recovery guides
-notebooks/    Guided tuning, evaluation, and legacy notebooks
+notebooks/    Guided boundary, tuning, evaluation, and legacy notebooks
 records/      Small tracked operational ledgers
 roms_tuning/  Importable Python implementation
 scripts/      Command-line entry points and batch orchestration

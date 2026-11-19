@@ -19,6 +19,7 @@ The most important entries are:
 optimization_root = "/Users/your-name/Desktop/Optimization"
 cost_root = "/Users/your-name/Desktop/COST_FILES"
 skill_root = "/Users/your-name/Desktop/SKILL"
+marine_boundary_root = "/Users/your-name/Desktop/BaskindTS"
 ```
 
 Every active notebook displays the resolved paths or uses the same resolver
@@ -33,8 +34,8 @@ Resolution precedence is:
 4. Documented Desktop default
 
 Supported environment variables are `ROMS_OPT_DIR`, `ROMS_COST_DIR`,
-`ROMS_SKILL_DIR`, `ROMS_DATA_DIR`, `ROMS_DOCS_DIR`, `ROMS_LHS_DIR`, and
-`ROMS_PYTHON_ENV`.
+`ROMS_SKILL_DIR`, `ROMS_DATA_DIR`, `ROMS_MARINE_BOUNDARY_DIR`,
+`ROMS_DOCS_DIR`, `ROMS_LHS_DIR`, and `ROMS_PYTHON_ENV`.
 
 ## Moving COST_FILES to an external SSD
 

@@ -86,9 +86,10 @@ comparability and does not alter either sampler's acquisition calculations.
 9. Return to `review` and submit the ROMS run.
 
 Candidate input construction matches canonical TPE: all 15 biological tracers
-are forced and validated as U3/C4, temperature and salinity require a separate
-U3/C4 configuration, and `BSEDPARNAM` points below the remote `OPTUNA`
-directory. Existing files are protected unless overwrite is explicitly enabled.
+are forced and validated as U3/C4, biological `AKT_BAK` is enforced as
+`15*5.0d-7 m2/s`, temperature and salinity require a separate U3/C4
+configuration, and `BSEDPARNAM` points below the remote `OPTUNA` directory.
+Existing files are protected unless overwrite is explicitly enabled.
 
 ## Result registration
 

@@ -13,6 +13,65 @@ from roms_tuning import candidate_parameter_utils as cpu
 
 class CandidateParameterUtilityTests(unittest.TestCase):
 
+  def test_candidate_inputs_enforce_uniform_biological_akt_bak(self):
+    candidates = pd.DataFrame([{"Run Name": "TEST_1", "Trial Number": 1}])
+    optics_template = """\
+     AKT_BAK == 15*5.0d-6                       ! m2/s
+   BSEDPARNAM == old_sediment.in
+"""
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory)
+      optics_path = root / "optics.in"
+      sediment_path = root / "sediment.in"
+      optics_path.write_text(optics_template)
+      sediment_path.write_text("! sediment template\n")
+
+      optics_texts, _ = cpu.build_candidate_input_texts(
+          candidates,
+          optics_template=optics_path,
+          sediment_template=sediment_path,
+          optics_parameters=[],
+          sediment_parameters=[],
+          fixed_values={},
+          biological_tnu2_parameter="biological_tnu2",
+          biological_advection_parameter="biological_advection",
+          biological_advection_schemes={},
+          advection_input_codes={},
+          biological_tracer_count=15,
+          remote_sediment_directory="/remote/sediment",
+      )
+
+    self.assertIn(
+        "AKT_BAK == 15*5.0d-7                       ! m2/s",
+        optics_texts["TEST_1"],
+    )
+    self.assertNotIn("AKT_BAK == 15*5.0d-6", optics_texts["TEST_1"])
+
+  def test_candidate_inputs_require_one_biological_akt_bak_line(self):
+    candidates = pd.DataFrame([{"Run Name": "TEST_1", "Trial Number": 1}])
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory)
+      optics_path = root / "optics.in"
+      sediment_path = root / "sediment.in"
+      optics_path.write_text("BSEDPARNAM == old_sediment.in\n")
+      sediment_path.write_text("! sediment template\n")
+
+      with self.assertRaisesRegex(ValueError, "AKT_BAK had 0 active-line replacements"):
+        cpu.build_candidate_input_texts(
+            candidates,
+            optics_template=optics_path,
+            sediment_template=sediment_path,
+            optics_parameters=[],
+            sediment_parameters=[],
+            fixed_values={},
+            biological_tnu2_parameter="biological_tnu2",
+            biological_advection_parameter="biological_advection",
+            biological_advection_schemes={},
+            advection_input_codes={},
+            biological_tracer_count=15,
+            remote_sediment_directory="/remote/sediment",
+        )
+
   def test_registration_serializes_station_timestamp_for_optuna(self):
     import optuna
 
@@ -490,6 +549,26 @@ class CandidateParameterUtilityTests(unittest.TestCase):
     self.assertEqual(
         study.trials[0].user_attrs["Initialization Source Run"], "OPTUNA_66"
     )
+
+  @unittest.skipUnless(importlib.util.find_spec("optuna"), "Optuna not installed")
+  def test_candidate_generation_preserves_queued_origin(self):
+    import optuna
+
+    study = optuna.create_study(directions=["minimize", "minimize"])
+    study.enqueue_trial({"x": 0.25}, user_attrs={"Origin": "Targeted NO3 repair"})
+
+    candidates = cpu.ask_candidate_trials(
+        study,
+        numeric_bounds={"x": (0.0, 1.0)},
+        categorical_choices={},
+        count=1,
+        run_name_prefix="TEST_",
+        objective_version="test",
+        origin="Canonical nitrogen TPE",
+    )
+
+    self.assertEqual(candidates.at[0, "x"], 0.25)
+    self.assertEqual(study.trials[0].user_attrs["Origin"], "Targeted NO3 repair")
 
 
   def test_readiness_respects_decision_for_confounded_parameters(self):

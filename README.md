@@ -23,6 +23,11 @@ against those local archives.
 | Cost calculation | `notebooks/evaluation/cost_function_v2.ipynb` | `scripts/run_cost_batch.sh`, `config/cost_runs.csv`, `records/cost_analysis_history.csv` |
 | Multi-year model skill | `notebooks/evaluation/OPTUNA_66_skill_analysis.ipynb` | `roms_tuning/model_skill_metrics.py`, `config/skill_priority_weights.csv` |
 | Parameter analysis | `notebooks/evaluation/ParameterAnalysis.ipynb` | Historical run and cost inputs |
+| Recurring canonical biological tuning update | `notebooks/evaluation/CanonicalBioTuningUpdate.ipynb` | `roms_tuning/tuning_update.py`, canonical audit artifacts |
+| Marine boundary NO3 exploration | `notebooks/boundary/marine/MarineBoundaryNO3.ipynb` | Marine boundary NetCDF archive, ROMS grid, `local_paths.toml` |
+| Marine nutrient observation preparation and climatology | `notebooks/boundary/marine/NO3MarineBoundary_Data.ipynb` | `roms_tuning/marine_boundary_observations.py`, `roms_tuning/marine_boundary_analysis.py`, cruise nutrient archives |
+| Marine PON/POC boundary comparison | `notebooks/boundary/marine/PONMarineBoundary_Data.ipynb` | `roms_tuning/marine_boundary_particulates.py`, `roms_tuning/marine_boundary_analysis.py`, particulate archives |
+| Marine boundary sensitivity at bay stations | `notebooks/boundary/marine/PONBoundarySensitivity.ipynb` | Cost summaries and station files for control and boundary tests |
 
 `notebooks/legacy/CandidateParameterSets.ipynb` and
 `notebooks/legacy/CandidateParameterSetsBio.ipynb` are the

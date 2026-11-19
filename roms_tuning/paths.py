@@ -18,6 +18,7 @@ ENVIRONMENT_VARIABLES = {
     "cost_root": "ROMS_COST_DIR",
     "skill_root": "ROMS_SKILL_DIR",
     "data_root": "ROMS_DATA_DIR",
+    "marine_boundary_root": "ROMS_MARINE_BOUNDARY_DIR",
     "roms_docs_root": "ROMS_DOCS_DIR",
     "lhs_root": "ROMS_LHS_DIR",
     "python_environment": "ROMS_PYTHON_ENV",
@@ -38,6 +39,7 @@ class ProjectPaths:
     cost_root: Path
     skill_root: Path
     data_root: Path
+    marine_boundary_root: Path
     roms_docs_root: Path
     lhs_root: Path
     python_environment: Path
@@ -70,6 +72,7 @@ def _default_values() -> dict[str, Path]:
         "cost_root": desktop / "COST_FILES",
         "skill_root": desktop / "SKILL",
         "data_root": desktop / "Data",
+        "marine_boundary_root": desktop / "BaskindTS",
         "roms_docs_root": desktop / "ROMS-Core-Docs",
         "lhs_root": desktop / "LHS",
         "python_environment": Path.home() / "opt" / "anaconda3" / "envs" / "my_env",

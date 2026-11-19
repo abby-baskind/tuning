@@ -33,6 +33,25 @@ class ProjectPathTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unknown path settings"):
                 load_project_paths(config, environ={})
 
+    def test_marine_boundary_root_has_desktop_default_and_environment_override(self):
+        default_paths = load_project_paths(
+            Path("/missing/local_paths.toml"),
+            environ={},
+        )
+        self.assertEqual(
+            default_paths.marine_boundary_root,
+            Path.home() / "Desktop/BaskindTS",
+        )
+
+        overridden_paths = load_project_paths(
+            Path("/missing/local_paths.toml"),
+            environ={"ROMS_MARINE_BOUNDARY_DIR": "/data/boundary"},
+        )
+        self.assertEqual(
+            overridden_paths.marine_boundary_root,
+            Path("/data/boundary"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

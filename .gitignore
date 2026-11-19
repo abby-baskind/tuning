@@ -31,10 +31,17 @@ htmlcov/
 !CandidateParameterSetsBio_MultiObjectiveTPE.ipynb
 !CandidateParameterSetsBio_Canonical.ipynb
 !CandidateParameterSetsBio_Canonical_GP.ipynb
+!TargetedNO3RepairBatch.ipynb
 !CandidateParameterSetsPhysical.ipynb
 !ParameterAnalysis.ipynb
 !cost_function_v2.ipynb
 !OPTUNA_66_skill_analysis.ipynb
+!CanonicalBioTuningUpdate.ipynb
+!StationMetabolism.ipynb
+!MarineBoundaryNO3.ipynb
+!NO3MarineBoundary_Data.ipynb
+!PONMarineBoundary_Data.ipynb
+!PONBoundarySensitivity.ipynb
 
 # Local exploratory notebooks and backups retained outside version control.
 scratch.ipynb

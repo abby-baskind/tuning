@@ -12,6 +12,11 @@ ACTIVE_NOTEBOOKS = (
     ROOT / "notebooks/evaluation/cost_function_v2.ipynb",
     ROOT / "notebooks/evaluation/OPTUNA_66_skill_analysis.ipynb",
     ROOT / "notebooks/evaluation/ParameterAnalysis.ipynb",
+    ROOT / "notebooks/evaluation/CanonicalBioTuningUpdate.ipynb",
+    ROOT / "notebooks/boundary/marine/MarineBoundaryNO3.ipynb",
+    ROOT / "notebooks/boundary/marine/NO3MarineBoundary_Data.ipynb",
+    ROOT / "notebooks/boundary/marine/PONMarineBoundary_Data.ipynb",
+    ROOT / "notebooks/boundary/marine/PONBoundarySensitivity.ipynb",
 )
 
 

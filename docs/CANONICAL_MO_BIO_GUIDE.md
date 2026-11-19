@@ -137,16 +137,19 @@ manually to the existing `MO-BIO Year Transitions` worksheet and tagged
 `MO-BIO-CANONICAL` in `Notes`; the canonical writer ignores untagged legacy
 rows. It writes only rows with `Status=planned`.
 
-Continuation inputs preserve source biological parameters but override all
-biological tracer advection to U3/C4. The manifest explicitly records that the
-separate physical ROMS configuration must enforce U3/C4 for temperature and
-salinity. Backcast writing is intentionally not included yet.
+Continuation inputs preserve source biological parameters except that they
+override all biological tracer advection to U3/C4 and enforce
+`AKT_BAK == 15*5.0d-7 m2/s` for consistency with the physical temperature and
+salinity background vertical diffusivity. The manifest explicitly records that
+the separate physical ROMS configuration must enforce U3/C4 for temperature
+and salinity. Backcast writing is intentionally not included yet.
 
 Ordinary canonical candidates follow the same policy: candidate summaries and
 trial metadata record U3/C4, the biological writer overrides the A4/A4 baseline,
-and every generated optics input must pass a 15-horizontal-U3 and
-15-vertical-C4 validation before any file is written. Temperature and salinity
-remain a separate physical ROMS configuration check.
+the biological writer enforces `AKT_BAK == 15*5.0d-7 m2/s`, and every generated
+optics input must pass a 15-horizontal-U3 and 15-vertical-C4 validation before
+any file is written. Temperature and salinity remain a separate physical ROMS
+configuration check.
 
 ## Safe sequence
 
