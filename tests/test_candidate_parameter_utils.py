@@ -86,6 +86,7 @@ class CandidateParameterUtilityTests(unittest.TestCase):
                 "Bottom pH Objective": 0.75,
                 "Station Run Date": pd.Timestamp("2026-09-24"),
                 "dstart_year": 2005,
+                "Constraints": [-0.2, 0.1],
             }
         ]
     )
@@ -93,6 +94,7 @@ class CandidateParameterUtilityTests(unittest.TestCase):
     registration = cpu.synchronize_running_trials(
         study,
         archive,
+        trial_user_attr_columns=["Constraints"],
         commit=True,
     )
 
@@ -101,6 +103,7 @@ class CandidateParameterUtilityTests(unittest.TestCase):
     self.assertEqual(completed.state, optuna.trial.TrialState.COMPLETE)
     self.assertEqual(completed.user_attrs["Station Run Date"], "2026-09-24")
     self.assertEqual(completed.user_attrs["Model Year"], 2005)
+    self.assertEqual(completed.user_attrs["Constraints"], [-0.2, 0.1])
 
   def test_save_figure_uses_consistent_notebook_defaults(self):
     class Figure:
@@ -376,6 +379,34 @@ class CandidateParameterUtilityTests(unittest.TestCase):
 
     self.assertEqual(imported.at[0, "Import Status"], "outside configured bounds")
     self.assertEqual(len(study.trials), 0)
+
+
+  @unittest.skipUnless(importlib.util.find_spec("optuna"), "Optuna not installed")
+  def test_historical_import_persists_constraint_values_for_tpe(self):
+    import optuna
+
+    study = optuna.create_study(directions=["minimize", "minimize"])
+    frame = pd.DataFrame(
+        {
+            "Run Name": ["feasible", "infeasible"],
+            "parameter_x": [1.0, 2.0],
+            "Cost": [1.0, 0.5],
+            "Bottom pH Objective": [0.8, 0.7],
+            "Constraints": [[-0.1, -0.2], [0.3, -0.2]],
+        }
+    )
+    cpu.import_historical_multiobjective_trials(
+        study,
+        frame,
+        numeric_bounds={"parameter_x": (1.0, 2.0)},
+        categorical_choices={},
+        objective_version="test",
+        trial_user_attr_columns=["Constraints"],
+        constraints_user_attr_key="Constraints",
+    )
+
+    self.assertEqual(study.trials[0].system_attrs["constraints"], [-0.1, -0.2])
+    self.assertEqual(study.trials[1].system_attrs["constraints"], [0.3, -0.2])
 
 
   @unittest.skipUnless(importlib.util.find_spec("optuna"), "Optuna not installed")

@@ -32,7 +32,8 @@ DATABASE_NAME = "gp_canonical_nit_v1.db"
 RUN_NAME_PREFIX = "GPR_"
 ORIGIN = "GP Rescue"
 ARTIFACT_NAMESPACE = "nit"
-CANONICAL_COMPANION_STUDY = cmo.DEFAULT_STUDY_NAME
+OBJECTIVE_VERSION = cmo.ARCHIVED_NIT_OBJECTIVE_VERSION
+CANONICAL_COMPANION_STUDY = cmo.ARCHIVED_NIT_STUDY_NAME
 N_STARTUP_TRIALS = 10
 SUPPORTED_OPTUNA_PREFIX = "4.9."
 HYPERVOLUME_ATTR = "Hypervolume Reference Point"
@@ -262,7 +263,7 @@ def sampler_settings(seed: int) -> dict[str, Any]:
         "deterministic_objective": False,
         "candidate_batch_size": 1,
         "historical_numeric_import_policy": "historical_union",
-        "objective_version": cmo.OBJECTIVE_VERSION,
+        "objective_version": OBJECTIVE_VERSION,
         "canonical_companion_study": CANONICAL_COMPANION_STUDY,
         "cost_aggregation": "sum_weighted_components_divided_by_12",
         "chrp_policy": "pool_equal_weight_pairs",
@@ -336,7 +337,7 @@ def create_or_load_study(
     )
     frozen_bounds = {key: [float(value[0]), float(value[1])] for key, value in sorted(numeric_bounds.items())}
     expected = {
-        "Objective Version": cmo.OBJECTIVE_VERSION,
+        "Objective Version": OBJECTIVE_VERSION,
         "Search Space Fingerprint": fingerprint,
         "Sampler": "GPSampler",
         "Sampler Settings": sampler_settings(seed),
@@ -388,7 +389,7 @@ def load_study(
         sampler=sampler,
     )
     expected = {
-        "Objective Version": cmo.OBJECTIVE_VERSION,
+        "Objective Version": OBJECTIVE_VERSION,
         "Sampler": "GPSampler",
         "Optuna Version": optuna.__version__,
     }
@@ -532,7 +533,7 @@ def prepare_study(
         numeric_bounds=effective_bounds,
         categorical_choices=categorical_choices,
         objective_columns=cmo.OBJECTIVE_COLUMNS,
-        objective_version=cmo.OBJECTIVE_VERSION,
+        objective_version=OBJECTIVE_VERSION,
         numeric_import_policy="candidate_bounds",
         origin_prefixes={
             prefix: label for prefix, label in cmo.OPTIMIZER_FAMILY_PREFIXES
@@ -563,7 +564,7 @@ def prepare_study(
     manifest = {
         "study_name": study_name,
         "database": str(output_paths.study_database),
-        "objective_version": cmo.OBJECTIVE_VERSION,
+        "objective_version": OBJECTIVE_VERSION,
         "objective_columns": list(cmo.OBJECTIVE_COLUMNS),
         "diagnostic_columns": [cmo.COMPARABLE_COST_COLUMN, cmo.CHRP_DIAGNOSTIC_COLUMN],
         "search_space_fingerprint": fingerprint,
@@ -685,7 +686,7 @@ def generate_candidate(
             count=1,
             run_name_prefix=RUN_NAME_PREFIX,
             run_name_suffix=suffix,
-            objective_version=cmo.OBJECTIVE_VERSION,
+            objective_version=OBJECTIVE_VERSION,
             trial_user_attrs=context,
             origin=ORIGIN,
         )

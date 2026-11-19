@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import tomllib
 from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
@@ -27,22 +28,25 @@ from . import candidate_parameter_utils as cpu
 from .paths import load_project_paths, repository_root
 
 
-OBJECTIVE_VERSION = "canonical_mo_bio_ward_obs_error_chrp_pooled_v2"
+ARCHIVED_NIT_OBJECTIVE_VERSION = "canonical_mo_bio_ward_obs_error_chrp_pooled_v2"
+OBJECTIVE_VERSION = "canonical_mo_bio_no3_sqrt3_guarded_v1"
 OBJECTIVE_COLUMNS = ("Canonical Cost", "Canonical Bottom pH Objective")
 COMPARABLE_COST_COLUMN = "PLT-Comparable Cost"
 CHRP_DIAGNOSTIC_COLUMN = "CHRP-Only Surface Nutrient Diagnostic"
 HYPERVOLUME_REFERENCE_ATTR = "Hypervolume Reference Point"
 HYPERVOLUME_VERSION_ATTR = "Hypervolume Reference Version"
 ARCHIVED_V2_STUDY_NAME = "model_calibration_bio_canonical_v2"
-DEFAULT_STUDY_NAME = "model_calibration_bio_canonical_v2_nit"
-DEFAULT_DATABASE_NAME = "model_calibration_bio_canonical_v2_nit.db"
-DEFAULT_RUN_NAME_PREFIX = "CB2E1_"
-DEFAULT_ARTIFACT_NAMESPACE = "v2_nit"
+ARCHIVED_NIT_STUDY_NAME = "model_calibration_bio_canonical_v2_nit"
+DEFAULT_STUDY_NAME = "model_calibration_bio_canonical_v3_no3"
+DEFAULT_DATABASE_NAME = "model_calibration_bio_canonical_v3_no3.db"
+DEFAULT_RUN_NAME_PREFIX = "CB3N_"
+DEFAULT_ARTIFACT_NAMESPACE = "v3_no3"
 ARCHIVED_GP_MAX_TRIAL_NUMBER = 133
 DEFAULT_PROJECT_ROOT = repository_root()
 DEFAULT_CONFIG_ROOT = DEFAULT_PROJECT_ROOT / "config"
-DEFAULT_COMPONENTS_FILE = DEFAULT_CONFIG_ROOT / "canonical_mo_bio_components.csv"
+DEFAULT_COMPONENTS_FILE = DEFAULT_CONFIG_ROOT / "canonical_mo_bio_components_no3.csv"
 DEFAULT_PRIORS_FILE = DEFAULT_CONFIG_ROOT / "canonical_parameter_priors_nit.csv"
+DEFAULT_GUARDRAILS_FILE = DEFAULT_CONFIG_ROOT / "canonical_no3_guardrails.toml"
 _DEFAULT_PATHS = load_project_paths()
 DEFAULT_OPTIMIZATION_ROOT = _DEFAULT_PATHS.optimization_root
 DEFAULT_COST_ROOT = _DEFAULT_PATHS.cost_root
@@ -64,8 +68,19 @@ EXPECTED_BIOLOGICAL_TRACERS = (
     "chlorophyll1", "chlorophyll2", "oxygen", "TIC", "alkalinity",
 )
 CANONICAL_ADVECTION_PAIR = ("Upstream3", "Centered4")
+GUARDRAIL_COMPONENTS = (
+    "surface_ph",
+    "bottom_ph",
+    "surface_oxygen",
+    "bottom_oxygen",
+)
+GUARDRAIL_CONSTRAINTS_ATTR = "Canonical Guardrail Constraints"
+GUARDRAIL_FEASIBLE_ATTR = "Canonical Guardrails Feasible"
+GUARDRAIL_VIOLATIONS_ATTR = "Canonical Guardrail Violations"
+GUARDRAIL_NUMERICAL_EPSILON = 1.0e-12
 
 OPTIMIZER_FAMILY_PREFIXES = (
+    ("CB3N_", "Canonical nitrate-guarded TPE"),
     ("CB2E1_", "Canonical nitrogen TPE"),
     ("OPTUNA_BIO_CANONICAL_V2_", "Canonical v2 TPE"),
     ("OPTUNA_BIO_CANONICAL_", "Canonical TPE"),
@@ -84,8 +99,11 @@ class CanonicalStudyProfile:
     study_name: str
     database_name: str
     priors_filename: str
+    components_filename: str
+    objective_version: str
     run_name_prefix: str
     artifact_namespace: str
+    isolate_objective_artifacts: bool
     writable: bool
     description: str
 
@@ -94,11 +112,15 @@ class CanonicalStudyProfile:
             root,
             database_name=self.database_name,
             artifact_namespace=self.artifact_namespace,
+            isolate_objective_artifacts=self.isolate_objective_artifacts,
             study_writable=self.writable,
         )
 
     def priors_file(self, config_root: Path = DEFAULT_CONFIG_ROOT) -> Path:
         return config_root / self.priors_filename
+
+    def components_file(self, config_root: Path = DEFAULT_CONFIG_ROOT) -> Path:
+        return config_root / self.components_filename
 
 
 CANONICAL_STUDY_PROFILES = {
@@ -107,23 +129,42 @@ CANONICAL_STUDY_PROFILES = {
         study_name=ARCHIVED_V2_STUDY_NAME,
         database_name="model_calibration_bio_canonical_v2.db",
         priors_filename="canonical_parameter_priors.csv",
+        components_filename="canonical_mo_bio_components.csv",
+        objective_version=ARCHIVED_NIT_OBJECTIVE_VERSION,
         run_name_prefix="OPTUNA_BIO_CANONICAL_V2_",
         artifact_namespace="v2_archive",
+        isolate_objective_artifacts=False,
         writable=False,
         description="Completed canonical v2 study; diagnostics only.",
     ),
-    "nit": CanonicalStudyProfile(
-        key="nit",
+    "nit_archive": CanonicalStudyProfile(
+        key="nit_archive",
+        study_name=ARCHIVED_NIT_STUDY_NAME,
+        database_name="model_calibration_bio_canonical_v2_nit.db",
+        priors_filename="canonical_parameter_priors_nit.csv",
+        components_filename="canonical_mo_bio_components.csv",
+        objective_version=ARCHIVED_NIT_OBJECTIVE_VERSION,
+        run_name_prefix="CB2E1_",
+        artifact_namespace="v2_nit",
+        isolate_objective_artifacts=False,
+        writable=False,
+        description="Completed nitrogen-expanded canonical v2 study; diagnostics only.",
+    ),
+    "v3_no3": CanonicalStudyProfile(
+        key="v3_no3",
         study_name=DEFAULT_STUDY_NAME,
         database_name=DEFAULT_DATABASE_NAME,
         priors_filename="canonical_parameter_priors_nit.csv",
+        components_filename="canonical_mo_bio_components_no3.csv",
+        objective_version=OBJECTIVE_VERSION,
         run_name_prefix=DEFAULT_RUN_NAME_PREFIX,
         artifact_namespace=DEFAULT_ARTIFACT_NAMESPACE,
+        isolate_objective_artifacts=True,
         writable=True,
-        description="Active nitrogen-expanded canonical v2 search space.",
+        description="Active nitrate-prioritized canonical v3 study with frozen pH/DO guardrails.",
     ),
 }
-ACTIVE_CANONICAL_PROFILE = "nit"
+ACTIVE_CANONICAL_PROFILE = "v3_no3"
 
 
 def canonical_study_profile(key: str = ACTIVE_CANONICAL_PROFILE) -> CanonicalStudyProfile:
@@ -170,6 +211,30 @@ def inherit_hypervolume_reference(source_study: Any, target_study: Any) -> list[
     return reference
 
 
+def freeze_hypervolume_reference_from_history(
+    study: Any,
+    frame: pd.DataFrame,
+    *,
+    margin: float = 1.05,
+) -> list[float]:
+    """Freeze a reporting-only reference from feasible historical evidence."""
+
+    stored = study.user_attrs.get(HYPERVOLUME_REFERENCE_ATTR)
+    if stored is not None:
+        return [float(value) for value in stored]
+    if margin <= 1:
+        raise ValueError("Hypervolume reference margin must be greater than one")
+    usable = frame.loc[frame[GUARDRAIL_FEASIBLE_ATTR].eq(True), OBJECTIVE_COLUMNS]
+    usable = usable.apply(pd.to_numeric, errors="coerce").dropna()
+    if usable.empty:
+        raise ValueError("No feasible historical objectives are available for hypervolume")
+    reference = [float(usable[column].max() * margin) for column in OBJECTIVE_COLUMNS]
+    study.set_user_attr(HYPERVOLUME_REFERENCE_ATTR, reference)
+    study.set_user_attr(HYPERVOLUME_VERSION_ATTR, "canonical_v3_no3_feasible_history_v1")
+    study.set_user_attr("Hypervolume Reference Margin", float(margin))
+    return reference
+
+
 @dataclass(frozen=True)
 class CanonicalOutputPaths:
     """All canonical artifacts live below one root, separate from MO-BIO."""
@@ -177,6 +242,7 @@ class CanonicalOutputPaths:
     root: Path
     database_name: str = DEFAULT_DATABASE_NAME
     artifact_namespace: str | None = DEFAULT_ARTIFACT_NAMESPACE
+    isolate_objective_artifacts: bool = True
     study_writable: bool = True
 
     def _study_subdirectory(self, parent: str) -> Path:
@@ -185,11 +251,21 @@ class CanonicalOutputPaths:
 
     @property
     def audit_directory(self) -> Path:
-        return self.root / "audit"
+        directory = self.root / "audit"
+        return (
+            directory / self.artifact_namespace
+            if self.isolate_objective_artifacts and self.artifact_namespace
+            else directory
+        )
 
     @property
     def cache_directory(self) -> Path:
-        return self.root / "cache"
+        directory = self.root / "cache"
+        return (
+            directory / self.artifact_namespace
+            if self.isolate_objective_artifacts and self.artifact_namespace
+            else directory
+        )
 
     @property
     def candidate_directory(self) -> Path:
@@ -223,7 +299,12 @@ class CanonicalOutputPaths:
 
     @property
     def quality_directory(self) -> Path:
-        return self.root / "quality_control"
+        directory = self.root / "quality_control"
+        return (
+            directory / self.artifact_namespace
+            if self.isolate_objective_artifacts and self.artifact_namespace
+            else directory
+        )
 
     @property
     def run_map_directory(self) -> Path:
@@ -393,6 +474,100 @@ def load_component_specs(path: Path | str = DEFAULT_COMPONENTS_FILE) -> tuple[Co
                 f"Pooled target {spec.pool_into!r} must be a canonical component"
             )
     return tuple(specs)
+
+
+def load_guardrails(
+    path: Path | str = DEFAULT_GUARDRAILS_FILE,
+) -> tuple[dict[str, float], dict[str, Any]]:
+    """Load the frozen component-NRMSE limits and their audit provenance."""
+
+    source = Path(path)
+    with source.open("rb") as handle:
+        payload = tomllib.load(handle)
+    configured = payload.get("limits", {})
+    missing = sorted(set(GUARDRAIL_COMPONENTS).difference(configured))
+    extra = sorted(set(configured).difference(GUARDRAIL_COMPONENTS))
+    if missing or extra:
+        raise ValueError(
+            f"Guardrail components do not match the required set; "
+            f"missing={missing}, extra={extra}"
+        )
+    limits: dict[str, float] = {}
+    for component in GUARDRAIL_COMPONENTS:
+        value = float(configured[component]["maximum_normalized_rmse"])
+        if not np.isfinite(value) or value <= 0:
+            raise ValueError(f"Invalid guardrail for {component}: {value}")
+        limits[component] = value
+    metadata = {
+        key: value for key, value in payload.items() if key != "limits"
+    }
+    metadata["limits"] = configured
+    metadata["guardrails_file"] = str(source)
+    metadata["guardrails_sha256"] = cpu.file_sha256(source)
+    return limits, metadata
+
+
+def add_guardrail_diagnostics(
+    frame: pd.DataFrame,
+    limits: Mapping[str, float],
+) -> pd.DataFrame:
+    """Attach four feasibility constraints derived from unweighted NRMSE.
+
+    Component values in the canonical archive are normalized MSE, so their
+    nonnegative square roots are the NRMSE values approved for the guardrails.
+    The small subtraction is numerical tolerance only; it is not a scientific
+    performance allowance.
+    """
+
+    result = frame.copy()
+    constraint_columns: list[str] = []
+    nrmse_columns: list[str] = []
+    for component in GUARDRAIL_COMPONENTS:
+        source_column = f"Canonical Component: {component}"
+        if source_column not in result:
+            result[source_column] = np.nan
+        mse = pd.to_numeric(result[source_column], errors="coerce")
+        nrmse_column = f"Guardrail NRMSE: {component}"
+        constraint_column = f"Guardrail Constraint: {component}"
+        result[nrmse_column] = np.sqrt(mse.where(mse.ge(0)))
+        result[constraint_column] = (
+            result[nrmse_column] / float(limits[component])
+            - 1.0
+            - GUARDRAIL_NUMERICAL_EPSILON
+        )
+        nrmse_columns.append(nrmse_column)
+        constraint_columns.append(constraint_column)
+
+    finite = np.isfinite(result[constraint_columns]).all(axis=1)
+    feasible = finite & result[constraint_columns].le(0).all(axis=1)
+    result[GUARDRAIL_FEASIBLE_ATTR] = feasible
+    result[GUARDRAIL_CONSTRAINTS_ATTR] = result[constraint_columns].apply(
+        lambda row: [
+            float(value) if np.isfinite(value) else float("inf")
+            for value in row
+        ],
+        axis=1,
+    )
+
+    def violations(row: pd.Series) -> str:
+        names = [
+            component
+            for component, column in zip(GUARDRAIL_COMPONENTS, constraint_columns)
+            if not np.isfinite(row[column]) or float(row[column]) > 0
+        ]
+        return "|".join(names)
+
+    result[GUARDRAIL_VIOLATIONS_ATTR] = result.apply(violations, axis=1)
+    return result
+
+
+def canonical_guardrail_constraints(trial: Any) -> tuple[float, ...]:
+    """Return frozen pH/DO constraints for Optuna's constrained TPE."""
+
+    values = trial.user_attrs.get(GUARDRAIL_CONSTRAINTS_ATTR)
+    if values is None or len(values) != len(GUARDRAIL_COMPONENTS):
+        return tuple(float("inf") for _ in GUARDRAIL_COMPONENTS)
+    return tuple(float(value) for value in values)
 
 
 def observational_error(spec: ComponentSpec, observation_mean: float) -> float:
@@ -1302,6 +1477,7 @@ def load_or_refresh_canonical_cache(
     cost_root: Path,
     components_file: Path,
     output_paths: CanonicalOutputPaths,
+    guardrails_file: Path = DEFAULT_GUARDRAILS_FILE,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, str]:
     """Load or rebuild the independent canonical cache under an explicit mode."""
 
@@ -1314,7 +1490,10 @@ def load_or_refresh_canonical_cache(
                 f"Canonical cache not found: {output_paths.archive_file}. "
                 "Use DATA_LOAD_MODE='refresh' or 'refresh_and_save'."
             )
-        return pd.read_csv(output_paths.archive_file), pd.DataFrame(), pd.DataFrame(), "canonical cache"
+        cached = pd.read_csv(output_paths.archive_file)
+        guardrail_limits, _ = load_guardrails(guardrails_file)
+        cached = add_guardrail_diagnostics(cached, guardrail_limits)
+        return cached, pd.DataFrame(), pd.DataFrame(), "canonical cache"
 
     inventory = pd.read_excel(inventory_file, sheet_name=inventory_sheet)
     inventory = resolve_inventory_model_years(inventory, cost_root=cost_root)
@@ -1338,6 +1517,8 @@ def load_or_refresh_canonical_cache(
         specs=specs,
         population_standards=population_standards,
     )
+    guardrail_limits, guardrail_metadata = load_guardrails(guardrails_file)
+    archive = add_guardrail_diagnostics(archive, guardrail_limits)
     exclusions = canonical_objective_exclusions(archive, components)
     if mode == "refresh_and_save":
         ensure_output_layout(output_paths)
@@ -1380,6 +1561,10 @@ def load_or_refresh_canonical_cache(
                 "future_advection_policy": "Upstream3 horizontal and Centered4 vertical for every tracer",
                 "components_file": str(components_file),
                 "components_sha256": cpu.file_sha256(components_file),
+                "guardrails_file": str(guardrails_file),
+                "guardrails_sha256": guardrail_metadata["guardrails_sha256"],
+                "guardrail_reference_study": guardrail_metadata.get("reference_study"),
+                "guardrail_reference_year": guardrail_metadata.get("reference_year"),
                 "inventory_file": str(inventory_file),
                 "parameter_list_file": str(parameter_list_file),
                 "cost_root": str(cost_root),
@@ -1678,6 +1863,7 @@ def canonical_study_fingerprint(
     categorical_choices: Mapping[str, Sequence[Any]],
     *,
     components_file: Path,
+    guardrails_file: Path = DEFAULT_GUARDRAILS_FILE,
     seed: int,
     constant_liar: bool = True,
 ) -> str:
@@ -1691,6 +1877,7 @@ def canonical_study_fingerprint(
         "chrp_policy": "pool_equal_weight_pairs",
         "observation_population_policy": "standard_annual_fingerprint",
         "components_sha256": cpu.file_sha256(components_file),
+        "guardrails_sha256": cpu.file_sha256(guardrails_file),
     }
     return cpu.search_space_fingerprint(
         OBJECTIVE_COLUMNS,
@@ -1705,6 +1892,7 @@ def create_or_load_canonical_study(
     output_paths: CanonicalOutputPaths,
     priors_file: Path,
     components_file: Path,
+    guardrails_file: Path = DEFAULT_GUARDRAILS_FILE,
     study_name: str = DEFAULT_STUDY_NAME,
     seed: int = 42,
     constant_liar: bool = True,
@@ -1734,6 +1922,7 @@ def create_or_load_canonical_study(
         numeric_bounds,
         categorical_choices,
         components_file=components_file,
+        guardrails_file=guardrails_file,
         seed=seed,
         constant_liar=constant_liar,
     )
@@ -1746,6 +1935,7 @@ def create_or_load_canonical_study(
         n_startup_trials=10,
         multivariate=True,
         constant_liar=constant_liar,
+        constraints_func=canonical_guardrail_constraints,
         historical_numeric_import_policy="observed_support",
     )
     return study, priors, numeric_bounds, categorical_choices, fingerprint
@@ -1757,6 +1947,7 @@ def prepare_study(
     output_paths: CanonicalOutputPaths,
     priors_file: Path,
     components_file: Path,
+    guardrails_file: Path = DEFAULT_GUARDRAILS_FILE,
     corrections_file: Path | None = None,
     study_name: str = DEFAULT_STUDY_NAME,
     seed: int = 42,
@@ -1768,11 +1959,14 @@ def prepare_study(
             output_paths=output_paths,
             priors_file=priors_file,
             components_file=components_file,
+            guardrails_file=guardrails_file,
             study_name=study_name,
             seed=seed,
         )
     )
     corrected = archive.copy()
+    guardrail_limits, guardrail_metadata = load_guardrails(guardrails_file)
+    corrected = add_guardrail_diagnostics(corrected, guardrail_limits)
     if corrections_file is not None:
         issues = cpu.detect_data_quality_issues(corrected, priors)
         corrections = (
@@ -1817,6 +2011,15 @@ def prepare_study(
         ),
         errors="coerce",
     )
+    archived_nit_mask = valid["Run Name"].astype(str).str.startswith("CB2E1_")
+    valid.loc[archived_nit_mask, "Source Study"] = ARCHIVED_NIT_STUDY_NAME
+    valid.loc[archived_nit_mask, "Generation Sampler"] = "TPESampler"
+    valid.loc[archived_nit_mask, "Source Trial Number"] = pd.to_numeric(
+        valid.loc[archived_nit_mask, "Run Name"].astype(str).str.extract(
+            r"^CB2E1_(\d+)", expand=False
+        ),
+        errors="coerce",
+    )
     archived_v2_mask = valid["Run Name"].astype(str).str.startswith(
         "OPTUNA_BIO_CANONICAL_V2_"
     )
@@ -1847,7 +2050,11 @@ def prepare_study(
             "Source Study",
             "Source Trial Number",
             "Generation Sampler",
+            GUARDRAIL_CONSTRAINTS_ATTR,
+            GUARDRAIL_FEASIBLE_ATTR,
+            GUARDRAIL_VIOLATIONS_ATTR,
         ),
+        constraints_user_attr_key=GUARDRAIL_CONSTRAINTS_ATTR,
     )
     study.set_user_attr("Historical Import Completed", True)
     study.set_user_attr("Historical Import Last Updated UTC", cpu.utc_now_text())
@@ -1858,6 +2065,13 @@ def prepare_study(
     study.set_user_attr(
         "Observation Population Policy", "standard annual fingerprint"
     )
+    study.set_user_attr("Guardrail Policy", guardrail_metadata["reference_policy"])
+    study.set_user_attr("Guardrail Reference Study", guardrail_metadata["reference_study"])
+    study.set_user_attr("Guardrail Reference Year", guardrail_metadata["reference_year"])
+    study.set_user_attr("Guardrail Reference Runs", guardrail_metadata["reference_runs"])
+    study.set_user_attr("Guardrail Limits", guardrail_limits)
+    study.set_user_attr("Guardrails SHA256", guardrail_metadata["guardrails_sha256"])
+    freeze_hypervolume_reference_from_history(study, valid)
     cpu.atomic_write_csv(imported, output_paths.historical_import_file, index=False)
     cpu.atomic_write_csv(support, output_paths.numeric_support_file, index=False)
     return imported
@@ -1884,6 +2098,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--data-load-mode", choices=("cache", "refresh", "refresh_and_save"), default=None
     )
     parser.add_argument("--components-file", type=Path, default=DEFAULT_COMPONENTS_FILE)
+    parser.add_argument("--guardrails-file", type=Path, default=DEFAULT_GUARDRAILS_FILE)
     parser.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT_ROOT)
     parser.add_argument(
         "--priors-file",
@@ -1917,6 +2132,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         cost_root=args.cost_root,
         components_file=args.components_file,
         output_paths=paths,
+        guardrails_file=args.guardrails_file,
     )
     if args.match_priors_file.is_file():
         archive = cpu.add_biological_parameter_match_groups(
@@ -1956,6 +2172,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             output_paths=paths,
             priors_file=args.priors_file,
             components_file=args.components_file,
+            guardrails_file=args.guardrails_file,
             corrections_file=args.corrections_file,
             study_name=args.study_name,
             seed=args.seed,

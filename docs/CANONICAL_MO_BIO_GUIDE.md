@@ -10,13 +10,19 @@ modes for review, study preparation, candidate generation, result
 registration, and ROMS input writing. The command-line audit remains useful
 for quick recalculation and automation.
 
-The active nitrogen-expanded search-space decisions are maintained in
+The active nitrate-prioritized study keeps the nitrogen-expanded search-space decisions in
 `config/canonical_parameter_priors_nit.csv`. This is the one file to edit when a
 scientific parameter decision changes. The completed pre-expansion definition
 remains in `config/canonical_parameter_priors.csv` for recovery and interpretation;
 do not edit it to change the active study. The full legacy prior inventory
 remains a read-only input when constructing exact cross-year configuration
 signatures.
+
+The two other authoritative scientific inputs are:
+
+- `config/canonical_mo_bio_components_no3.csv`: objective-one component weights.
+- `config/canonical_no3_guardrails.toml`: frozen pH/DO limits and their exact
+  2005 Pareto-front provenance.
 
 ## Scientific definition
 
@@ -43,13 +49,17 @@ The rules are:
   the run from Optuna, but never removes it from the archive.
 - Surface and bottom components are normalized independently.
 - There are always 12 canonical components, so the outer divisor is always 12.
-- pH and oxygen use `weight=2`; because the published form squares the weight,
-  each receives four times the influence of an unweighted component.
+- pH and oxygen use `weight=1`.
+- Surface and bottom NO3 use `weight=sqrt(3)`; because the published form
+  squares the weight, each NO3 component receives three times the influence of
+  an ordinary component.
+- NH4, Si, Secchi depth, and SOD use `weight=1`. With equal component errors,
+  NO3 therefore supplies 37.5% of objective one.
 - The weighted-mean value is saved as a diagnostic; it is not optimized.
 - Objective two is the bottom-pH normalized RMSE, `sqrt(J_bottom_pH)`, including
   bias.
-- The existing observational-error values are explicit in
-  `config/canonical_mo_bio_components.csv`.
+- The existing observational-error values are unchanged and explicit in
+  `config/canonical_mo_bio_components_no3.csv`.
 - In years with CHRP observations, CHRP surface NO3, NH4, and Si pairs are
   pooled with the matching PLT pairs before each canonical component is
   calculated. Every collocated PLT and CHRP pair has equal weight. CHRP does
@@ -66,12 +76,10 @@ The component CSV is the editable scientific profile. Changing it requires a
 new objective version, study name, and database; its SHA-256 digest is included
 in study compatibility checks.
 
-The objective remains
-`canonical_mo_bio_ward_obs_error_chrp_pooled_v2`. The active study is
-`model_calibration_bio_canonical_v2_nit`; its candidates use the short
-`CB2E1_<trial>` names. The unchanged objective makes the accumulated annual
-evidence comparable, while the new study identity is required because the
-search space changed.
+The objective version is `canonical_mo_bio_no3_sqrt3_guarded_v1`. The active
+study is `model_calibration_bio_canonical_v3_no3`; candidates use the short
+`CB3N_<trial>` names. The previous `model_calibration_bio_canonical_v2_nit`
+study and its `CB2E1_` runs remain unchanged and read-only.
 
 The active study has 16 numeric parameters. It retains the preceding 13,
 including `reg2` and `bgamma4`, and adds `bgamma7` (0.10–0.30), `bnit`
@@ -81,16 +89,41 @@ policy. TPE proposals are still restricted to the literature-supported bounds
 in the nitrogen prior file. Historical `bdenit` evidence crosses a structural
 model-code change and therefore warrants extra scientific caution.
 
-The completed `model_calibration_bio_canonical_v2` database and its original
-prior file are an explicit read-only `v2_archive` profile. The active notebook
-defaults to the writable `nit` profile and rejects write modes if changed to
-the archive profile. The older databases remain untouched.
+The completed nitrogen-expanded and canonical-v2 databases are explicit
+read-only `nit_archive` and `v2_archive` profiles. The notebook defaults to the
+writable `v3_no3` profile and rejects write modes for either archive profile.
+The GP workflow remains paired with the archived nitrogen study for now; a new
+GP companion is intentionally deferred until the first CB3N batch is reviewed.
+
+## Frozen feasibility guardrails
+
+Constrained TPE uses four unweighted component-NRMSE limits. Each limit is the
+maximum observed among the seven completed 2005 Pareto runs in the archived
+nitrogen study. There is no scientific tolerance above these values; the code
+uses only a `1e-12` numerical epsilon.
+
+| Component | Maximum NRMSE | Establishing run |
+|---|---:|---|
+| Surface pH | 0.819984060602758 | `OPTUNA_76` |
+| Bottom pH | 0.892500423946396 | `D13_2005` |
+| Surface DO | 0.730699179585211 | `OPTUNA_76` |
+| Bottom DO | 0.653996725890968 | `D12_2005` |
+
+A run is feasible only when all four component values are at or below their
+limits. All objective-valid historical runs are imported. Infeasible runs are
+retained as evidence and carry their individual violations, but constrained
+TPE prefers feasible evidence. An untested recommendation cannot be guaranteed
+to pass; its constraints become known only after the model and cost workflow
+finish. The second objective continues to optimize bottom pH in addition to
+the absolute bottom-pH guardrail.
 
 ## Interpretation workflow
 
-Review mode retains every run with complete canonical objectives; there is no
-legacy-style arbitrary total-cost threshold. Robust plot scaling is display
-only. The notebook writes reusable tables and figures for:
+Review mode retains every run with complete objectives in the archive and
+reports every guardrail failure. Pareto and promising-run analyses use the
+feasible subset; constrained Optuna still retains infeasible evidence. There
+is no arbitrary total-cost threshold. Robust plot scaling is display only. The
+notebook writes reusable tables and figures for:
 
 - Exact and near-Pareto fronts and representative endpoint/compromise runs.
 - Weighted component attribution for representative runs.
@@ -117,7 +150,7 @@ only. The notebook writes reusable tables and figures for:
   preference diagnostics when a canonical study is available.
 - Objective-space provenance: optimizer family is color, model year is marker
   shape, and Pareto/near-Pareto membership is an outline. Colors are stable for
-  CB2E1, prior canonical TPE, MO-BIO TPE, GP, legacy Optuna, and LHS evidence.
+  CB3N, CB2E1, prior canonical TPE, MO-BIO TPE, GP, legacy Optuna, and LHS evidence.
 
 The operating cell controls the potentially large diagnostic sets through
 `COMPONENT_HEATMAP_MAX_RUNS`, `STATION_DIAGNOSTIC_RUNS`,
@@ -125,8 +158,8 @@ The operating cell controls the potentially large diagnostic sets through
 `INACTIVE_PARAMETERS_TO_DIAGNOSE`. An empty `STATION_DIAGNOSTIC_RUNS` list uses
 the representative runs selected by the notebook.
 
-All durable diagnostic tables are under `audit/`; all displayed diagnostic
-figures are under `figures/`.
+V3 audit and cache products are isolated under `audit/v3_no3/` and
+`cache/v3_no3/`; displayed figures are under `figures/v3_no3/`.
 
 ## Continuations
 
@@ -168,13 +201,13 @@ Optuna study.
 
 The notebook exposes three data modes:
 
-- `cache`: read `cache/Model_Run_Summary_Bio_Canonical.csv` without opening
+- `cache`: read `cache/v3_no3/Model_Run_Summary_Bio_Canonical.csv` without opening
   source NetCDF files.
 - `refresh`: rebuild in memory without replacing the cache.
 - `refresh_and_save`: rebuild and atomically replace the canonical cache and
   refresh diagnostics.
 
-After reviewing those files, initialize the active nitrogen study from the
+After reviewing those files, initialize the active nitrate-prioritized study from the
 notebook with `RUN_MODE = "prepare_study"`. The command-line equivalent is:
 
 ```bash
@@ -184,42 +217,45 @@ python scripts/canonical_mo_bio.py prepare-study
 Run study preparation in the project's Python 3.11+ environment from
 `requirements.txt`; unlike the audit command, it requires Optuna.
 
-This creates `model_calibration_bio_canonical_v2_nit.db`; it does not create
-candidates. It imports eligible observations from all optimizer families,
-including the archived canonical-v2 and GP studies. The notebook preparation
-cell also copies the frozen canonical-v2 hypervolume reference for comparable
-reporting. Hypervolume is a diagnostic only and never changes TPE's objective
-values.
+This creates `model_calibration_bio_canonical_v3_no3.db`; it does not create
+candidates. It imports objective-valid observations from all optimizer
+families, including infeasible observations, with their frozen guardrail
+constraints. It freezes a new reporting-only hypervolume reference from
+feasible recalculated history because the objective scale changed. Hypervolume
+never changes TPE's objective values.
 
-Only completed runs with valid canonical objectives and complete active
-parameters are imported. No placeholder is created for a RUNNING trial.
+Only completed runs with valid objectives and complete active parameters are
+imported. Guardrail failure does not block import. No placeholder is created
+for a RUNNING trial.
 When those trials finish, rerun `prepare-study`; import is idempotent by run
 name, so existing canonical trials remain unchanged and newly completed runs
 are added. The existing user-reviewed correction ledger is read and applied to
-the import table, while its canonical issue and application audits are written
-under the new output root.
+the import table, while its v3 issue and application audits are written under
+the isolated v3 quality-control namespace.
 
 Before preparing the study, inspect
-`quality_control/canonical_objective_exclusions.csv`. It lists every excluded
+`quality_control/v3_no3/canonical_objective_exclusions.csv`. It lists every excluded
 run and affected source component, expected and actual observation counts,
 paired count, coverage, and a recommended repair action. Corrected cost files
 are automatically reconsidered the next time `refresh_and_save` is run; there
 is no permanent exclusion list to maintain.
 
 Also inspect `Standard Matches Current Modal` in
-`audit/canonical_standard_observation_populations.csv`. A `False` value means
+`audit/v3_no3/canonical_standard_observation_populations.csv`. A `False` value means
 the archive's currently dominant population differs from the locked v2
 standard. Do not delete or replace the locked standard merely to make that
 warning disappear: intentionally changing an established year's population
 requires a new objective version and study.
 
 Both commands accept `--output-root`, `--inventory-file`, `--cost-root`,
-`--legacy-cache`, and `--components-file`. The CLI defaults to the nitrogen
-prior file. In the notebook, the clearly marked `STUDY_PROFILE_KEY` controls
-the profile; keep it set to `"nit"` for actions.
+`--parameter-list`, `--components-file`, and `--guardrails-file`. The CLI
+defaults to the nitrogen prior file. In the notebook, the clearly marked
+`STUDY_PROFILE_KEY` controls the profile; keep it set to `"v3_no3"` for
+actions.
 
-For the first nitrogen batch, use four 2005 candidates, common initial
-conditions, no anchor run, and the `CB2E1_` prefix. Candidate generation is a
+For the first v3 batch, use four 2005 candidates, common initial conditions,
+no anchor run, batch ID `CANONICAL_V3_NO3_2005_BATCH_01`, and the `CB3N_`
+prefix. Candidate generation is a
 separate deliberate action after study preparation. It does not happen during
 an audit or preparation run.
 
@@ -227,22 +263,22 @@ an audit or preparation run.
 
 ```text
 MO-BIO-CANONICAL/
-├── audit/
+├── audit/v3_no3/
 │   └── canonical_standard_observation_populations.csv
-├── cache/Model_Run_Summary_Bio_Canonical.csv
-├── candidates/v2_nit/
-├── figures/v2_nit/
+├── cache/v3_no3/Model_Run_Summary_Bio_Canonical.csv
+├── candidates/v3_no3/
+├── figures/v3_no3/
 ├── optuna/
 │   ├── model_calibration_bio_canonical_v2.db          # archived
-│   └── model_calibration_bio_canonical_v2_nit.db      # active
-├── provenance/v2_nit/
-├── quality_control/
+│   ├── model_calibration_bio_canonical_v2_nit.db      # archived
+│   └── model_calibration_bio_canonical_v3_no3.db      # active after prepare_study
+├── provenance/v3_no3/
+├── quality_control/v3_no3/
 │   └── canonical_objective_exclusions.csv
 └── run_maps/
 ```
 
-Audit, cache, and objective-quality files are shared because the scientific
-objective did not change. Candidate, figure, and study-provenance outputs are
-namespaced under `v2_nit` so they cannot overwrite archived-v2 artifacts. The
-old canonical database, old MO-BIO database, database snapshots, and all legacy
-cost files remain recoverable; the NetCDF files are read-only inputs.
+All v3 audit, cache, quality, candidate, figure, and provenance products are
+namespaced so they cannot overwrite v2 or nitrogen-iteration artifacts. The
+old canonical databases, old MO-BIO database, database snapshots, and all
+legacy cost files remain recoverable; the NetCDF files are read-only inputs.

@@ -21,6 +21,7 @@ from . import canonical_mo_bio as cmo
 
 UPPER_BAY_STATIONS = {"PD", "BR", "CP"}
 OPTIMIZER_FAMILY_COLORS = {
+    "Canonical nitrate-guarded TPE": "#00796B",
     "Canonical nitrogen TPE": "#CC79A7",
     "Canonical v2 TPE": "#6F4EAF",
     "Canonical TPE": "#009E73",
@@ -835,9 +836,18 @@ def optimization_progress(
         return pd.DataFrame()
     states = pd.Series([trial.state.name for trial in trials]).value_counts()
     origins = pd.Series([_trial_optimizer_family(trial) for trial in trials]).value_counts()
-    complete = [trial for trial in trials if trial.state == optuna.trial.TrialState.COMPLETE
-                and trial.values is not None and len(trial.values) >= 2
-                and np.isfinite(trial.values[:2]).all()]
+    complete = [
+        trial
+        for trial in trials
+        if trial.state == optuna.trial.TrialState.COMPLETE
+        and trial.values is not None
+        and len(trial.values) >= 2
+        and np.isfinite(trial.values[:2]).all()
+        and all(
+            float(value) <= 0
+            for value in trial.system_attrs.get("constraints", [])
+        )
+    ]
     fig, axes = plt.subplots(1, 2, figsize=(13, 4))
     axes[0].bar(states.index, states.values, color="steelblue")
     axes[0].set(ylabel="Trials", title="Canonical study trial states")
@@ -880,14 +890,15 @@ def optimization_progress(
     axes[1].plot(progress["Trial Number"], progress["Pareto Hypervolume"], color="seagreen")
     axes[1].set(xlabel="Completed trial number", ylabel="Dominated hypervolume", title="Pareto-front progress")
     axes[1].grid(alpha=0.25)
-    active = progress["Evidence Origin"].eq("Canonical nitrogen TPE")
+    active_family = "Canonical nitrate-guarded TPE"
+    active = progress["Evidence Origin"].eq(active_family)
     if active.any():
         first_active = int(progress.loc[active, "Trial Number"].min())
         for axis in axes:
-            axis.axvline(first_active, color=OPTIMIZER_FAMILY_COLORS["Canonical nitrogen TPE"],
+            axis.axvline(first_active, color=OPTIMIZER_FAMILY_COLORS[active_family],
                          linestyle="--", linewidth=1.4, alpha=0.85)
-        axes[0].text(first_active, axes[0].get_ylim()[1], " first CB2E1",
-                     color=OPTIMIZER_FAMILY_COLORS["Canonical nitrogen TPE"],
+        axes[0].text(first_active, axes[0].get_ylim()[1], " first CB3N",
+                     color=OPTIMIZER_FAMILY_COLORS[active_family],
                      fontsize=8, va="top", ha="left")
     _finish(fig, None if output_directory is None else output_directory / "canonical_optimization_progress.png")
     return progress

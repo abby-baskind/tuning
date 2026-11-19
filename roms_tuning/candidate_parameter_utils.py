@@ -2684,6 +2684,7 @@ def create_or_load_multiobjective_study(
     n_startup_trials: int,
     multivariate: bool,
     constant_liar: bool = False,
+    constraints_func: Any | None = None,
     historical_numeric_import_policy: str | None = None,
     load_if_exists: bool = True,
 ) -> Any:
@@ -2700,6 +2701,7 @@ def create_or_load_multiobjective_study(
         n_startup_trials=n_startup_trials,
         multivariate=multivariate,
         constant_liar=constant_liar,
+        constraints_func=constraints_func,
         seed=seed,
     )
     study = optuna.create_study(
@@ -2725,6 +2727,29 @@ def create_or_load_multiobjective_study(
                 "Use a new study name and database rather than mixing definitions."
             )
     return study
+
+
+def _json_safe_user_attr(value: Any) -> Any:
+    """Reduce common pandas/numpy values to Optuna JSON-compatible objects."""
+
+    if value is None:
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.isoformat()
+    if isinstance(value, (np.integer, np.floating, np.bool_)):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return [_json_safe_user_attr(item) for item in value.tolist()]
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_user_attr(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _json_safe_user_attr(item) for key, item in value.items()}
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return value
 
 
 def historical_numeric_support_table(
@@ -2776,6 +2801,7 @@ def import_historical_multiobjective_trials(
     numeric_import_policy: str = "candidate_bounds",
     origin_prefixes: Mapping[str, str] | None = None,
     trial_user_attr_columns: Sequence[str] = (),
+    constraints_user_attr_key: str | None = None,
 ) -> pd.DataFrame:
     """Add eligible archive rows as two-objective completed trials.
 
@@ -2874,21 +2900,25 @@ def import_historical_multiobjective_trials(
                 "Imported UTC": imported_utc,
             }
             for column in trial_user_attr_columns:
-                value = row.get(column)
-                if pd.isna(value):
-                    user_attrs[str(column)] = None
-                elif isinstance(value, (np.integer, np.floating)):
-                    user_attrs[str(column)] = value.item()
-                elif isinstance(value, pd.Timestamp):
-                    user_attrs[str(column)] = value.isoformat()
-                else:
-                    user_attrs[str(column)] = value
+                user_attrs[str(column)] = _json_safe_user_attr(row.get(column))
+            system_attrs: dict[str, Any] = {}
+            if constraints_user_attr_key is not None:
+                constraint_values = user_attrs.get(constraints_user_attr_key)
+                if constraint_values is None:
+                    raise ValueError(
+                        f"Missing imported constraints {constraints_user_attr_key!r} "
+                        f"for run {run_name!r}"
+                    )
+                system_attrs["constraints"] = [
+                    float(value) for value in constraint_values
+                ]
             trial = optuna.trial.create_trial(
                 params=params,
                 distributions=distributions,
                 values=[float(row[objective_columns[0]]), float(row[objective_columns[1]])],
                 state=optuna.trial.TrialState.COMPLETE,
                 user_attrs=user_attrs,
+                system_attrs=system_attrs,
             )
             study.add_trial(trial)
             existing_names.add(run_name)
@@ -3101,6 +3131,7 @@ def synchronize_running_trials(
     run_column: str = "Run Name",
     run_map: pd.DataFrame | None = None,
     study_name: str | None = None,
+    trial_user_attr_columns: Sequence[str] = (),
     commit: bool = False,
 ) -> pd.DataFrame:
     """Preview or complete RUNNING trials whose two objective values are available."""
@@ -3179,6 +3210,10 @@ def synchronize_running_trials(
             ).iloc[0]
             if np.isfinite(model_year):
                 live.set_user_attr("Model Year", int(model_year))
+            for column in trial_user_attr_columns:
+                live.set_user_attr(
+                    str(column), _json_safe_user_attr(row.get(column))
+                )
             study.tell(frozen.number, [float(values[0]), float(values[1])])
             status = "completed"
         records.append(

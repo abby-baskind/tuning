@@ -16,7 +16,7 @@ against those local archives.
 | Workflow | Entry point | Supporting files |
 |---|---|---|
 | Multi-objective biological tuning | `notebooks/tuning/CandidateParameterSetsBio_MultiObjectiveTPE.ipynb` | `roms_tuning/candidate_parameter_utils.py`, `config/parameter_priors.csv`, `docs/MULTIOBJECTIVE_TPE_GUIDE.md` |
-| Canonical biological objective audit | `scripts/canonical_mo_bio.py` | `config/canonical_mo_bio_components.csv`, `docs/CANONICAL_MO_BIO_GUIDE.md` |
+| Canonical biological objective audit | `scripts/canonical_mo_bio.py` | `config/canonical_mo_bio_components_no3.csv`, `config/canonical_no3_guardrails.toml`, `docs/CANONICAL_MO_BIO_GUIDE.md` |
 | Canonical multi-objective biological tuning | `notebooks/tuning/CandidateParameterSetsBio_Canonical.ipynb` | `roms_tuning/canonical_mo_bio.py`, `config/canonical_parameter_priors_nit.csv` |
 | Canonical nitrogen GP tuning | `notebooks/tuning/CandidateParameterSetsBio_Canonical_GP.ipynb` | `roms_tuning/canonical_gp_rescue.py`, `docs/GP_CANONICAL_RESCUE_GUIDE.md` |
 | Constrained physical tuning | `notebooks/tuning/CandidateParameterSetsPhysical.ipynb` | `roms_tuning/physical_candidate_utils.py`, `config/physical_tuning_spec.toml` |

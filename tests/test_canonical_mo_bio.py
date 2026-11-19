@@ -9,9 +9,14 @@ from roms_tuning import candidate_parameter_utils as cpu
 from roms_tuning.canonical_mo_bio import (
     CHRP_DIAGNOSTIC_COLUMN,
     COMPARABLE_COST_COLUMN,
+    GUARDRAIL_COMPONENTS,
+    GUARDRAIL_CONSTRAINTS_ATTR,
+    GUARDRAIL_FEASIBLE_ATTR,
+    GUARDRAIL_VIOLATIONS_ATTR,
     CanonicalOutputPaths,
     ComponentSpec,
     OBJECTIVE_VERSION,
+    add_guardrail_diagnostics,
     calculate_component,
     canonical_objective_exclusions,
     canonical_search_space,
@@ -21,6 +26,7 @@ from roms_tuning.canonical_mo_bio import (
     parse_tracer_advection,
     evaluate_cost_file,
     load_component_specs,
+    load_guardrails,
     lock_existing_observation_standards,
     observation_population_fingerprint,
 )
@@ -255,13 +261,17 @@ class CanonicalMoBioTests(unittest.TestCase):
         paths = CanonicalOutputPaths(Path("/tmp/MO-BIO-CANONICAL"))
         self.assertEqual(
             paths.study_database,
-            Path("/tmp/MO-BIO-CANONICAL/optuna/model_calibration_bio_canonical_v2_nit.db"),
+            Path("/tmp/MO-BIO-CANONICAL/optuna/model_calibration_bio_canonical_v3_no3.db"),
         )
         self.assertNotIn("/MO-BIO/", str(paths.study_database))
         self.assertIn("canonical", OBJECTIVE_VERSION)
         self.assertEqual(
             paths.continuation_manifest_file(2006),
-            Path("/tmp/MO-BIO-CANONICAL/candidates/v2_nit/continuations/2006/continuation_manifest.csv"),
+            Path("/tmp/MO-BIO-CANONICAL/candidates/v3_no3/continuations/2006/continuation_manifest.csv"),
+        )
+        self.assertEqual(
+            paths.archive_file,
+            Path("/tmp/MO-BIO-CANONICAL/cache/v3_no3/Model_Run_Summary_Bio_Canonical.csv"),
         )
 
     def test_archived_profile_is_explicitly_nonwritable(self):
@@ -283,7 +293,68 @@ class CanonicalMoBioTests(unittest.TestCase):
         self.assertIn("bgamma4", numeric)
         self.assertEqual(categorical, {})
 
+    def test_v3_profile_preserves_search_space_and_changes_objective_inputs(self):
+        profile = canonical_study_profile("v3_no3")
+        self.assertTrue(profile.writable)
+        self.assertEqual(profile.run_name_prefix, "CB3N_")
+        self.assertEqual(profile.objective_version, OBJECTIVE_VERSION)
+        self.assertEqual(
+            profile.components_file(Path("config")),
+            Path("config/canonical_mo_bio_components_no3.csv"),
+        )
+        archived = canonical_study_profile("nit_archive")
+        self.assertFalse(archived.writable)
+        self.assertEqual(archived.run_name_prefix, "CB2E1_")
+
+    def test_v3_component_weights_are_nitrate_prioritized(self):
+        specs = {
+            item.component: item
+            for item in load_component_specs(
+                Path("config/canonical_mo_bio_components_no3.csv")
+            )
+        }
+        for component in ("surface_ph", "bottom_ph", "surface_oxygen", "bottom_oxygen"):
+            self.assertEqual(specs[component].weight, 1.0)
+        self.assertAlmostEqual(specs["surface_no3"].weight, np.sqrt(3.0))
+        self.assertAlmostEqual(specs["bottom_no3"].weight, np.sqrt(3.0))
+        self.assertAlmostEqual(specs["surface_no3"].weight**2, 3.0)
+        self.assertTrue(specs["bottom_ph"].bottom_ph_objective)
+
+    def test_frozen_guardrails_match_approved_pareto_envelope(self):
+        limits, metadata = load_guardrails(
+            Path("config/canonical_no3_guardrails.toml")
+        )
+        self.assertEqual(tuple(limits), GUARDRAIL_COMPONENTS)
+        self.assertAlmostEqual(limits["surface_ph"], 0.819984060602758)
+        self.assertAlmostEqual(limits["bottom_ph"], 0.892500423946396)
+        self.assertAlmostEqual(limits["surface_oxygen"], 0.730699179585211)
+        self.assertAlmostEqual(limits["bottom_oxygen"], 0.653996725890968)
+        self.assertEqual(metadata["reference_year"], 2005)
+        self.assertEqual(len(metadata["reference_runs"]), 7)
+
+    def test_guardrail_diagnostics_require_all_four_limits(self):
+        limits, _ = load_guardrails(Path("config/canonical_no3_guardrails.toml"))
+        at_limit = {
+            "Run Name": "at_limit",
+            **{
+                f"Canonical Component: {name}": value**2
+                for name, value in limits.items()
+            },
+        }
+        above = dict(at_limit, **{
+            "Run Name": "above",
+            "Canonical Component: surface_ph": (limits["surface_ph"] * 1.01) ** 2,
+        })
+        result = add_guardrail_diagnostics(pd.DataFrame([at_limit, above]), limits)
+        self.assertTrue(bool(result.loc[0, GUARDRAIL_FEASIBLE_ATTR]))
+        self.assertFalse(bool(result.loc[1, GUARDRAIL_FEASIBLE_ATTR]))
+        self.assertEqual(result.loc[1, GUARDRAIL_VIOLATIONS_ATTR], "surface_ph")
+        self.assertEqual(len(result.loc[0, GUARDRAIL_CONSTRAINTS_ATTR]), 4)
+
     def test_optimizer_families_use_the_most_specific_prefix(self):
+        self.assertEqual(
+            optimizer_family("CB3N_160"), "Canonical nitrate-guarded TPE"
+        )
         self.assertEqual(optimizer_family("CB2E1_140"), "Canonical nitrogen TPE")
         self.assertEqual(
             optimizer_family("OPTUNA_BIO_CANONICAL_V2_136"),

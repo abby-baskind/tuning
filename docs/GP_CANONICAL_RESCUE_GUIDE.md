@@ -1,10 +1,10 @@
 # Canonical nitrogen GP study
 
-`notebooks/tuning/CandidateParameterSetsBio_Canonical_GP.ipynb` is an isolated GPSampler branch
-for the annual canonical MO-BIO objective. Its active companion is the
-nitrogen-expanded TPE study. Its purpose is to test whether a Gaussian-process
-proposal can improve the accumulated Pareto front. Sampler switching is always
-manual, and GP generation waits until the first four `CB2E1_` results exist.
+`notebooks/tuning/CandidateParameterSetsBio_Canonical_GP.ipynb` is the isolated
+GPSampler branch for the archived nitrogen-expanded CB2E1 objective. It is
+explicitly pinned to `canonical_mo_bio_ward_obs_error_chrp_pooled_v2` and is
+not a companion to the active nitrate-prioritized v3 study. Keep it in review
+mode until a separate v3 GP design is approved.
 
 ## Scientific definition
 
@@ -27,10 +27,10 @@ runs retain the established GP prefix and use the actual Optuna trial number,
 for example `GPR_140`. The completed `gp_canonical_rescue_v1` database is
 archived and is not modified.
 
-The workflow reads the shared canonical cache under `MO-BIO-CANONICAL` but does
-not replace it. It has no continuation planning or writing modes. Completed GP
-runs are refreshed into the shared canonical archive and then imported into the
-active nitrogen TPE study, where they may be considered for continuation.
+The workflow reads the archived canonical nitrogen cache under
+`MO-BIO-CANONICAL` but does not replace it. It has no continuation planning or
+writing modes. Its old registration and generation controls remain recoverable
+but should not be used as part of v3.
 
 ## Environment and sampler
 

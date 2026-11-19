@@ -1,0 +1,37 @@
+# Frozen feasibility limits for the nitrate-prioritized canonical v3 study.
+#
+# These values are unweighted normalized RMSE limits. They were calculated
+# from the maximum value of each component among the completed 2005 Pareto
+# front of model_calibration_bio_canonical_v2_nit on 2026-11-19.
+# Do not update these limits as the v3 Pareto front evolves. A scientific
+# change to any value requires a new objective/study identity.
+
+reference_study = "model_calibration_bio_canonical_v2_nit"
+reference_objective_version = "canonical_mo_bio_ward_obs_error_chrp_pooled_v2"
+reference_year = 2005
+reference_policy = "maximum unweighted normalized RMSE among the 2005 Pareto front"
+reference_runs = [
+  "D13_2005",
+  "D12_2005",
+  "OPTUNA_66",
+  "CB2E1_152",
+  "CB2E1_153",
+  "OPTUNA_76",
+  "CB2E1_142",
+]
+
+[limits.surface_ph]
+maximum_normalized_rmse = 0.819984060602758
+establishing_run = "OPTUNA_76"
+
+[limits.bottom_ph]
+maximum_normalized_rmse = 0.892500423946396
+establishing_run = "D13_2005"
+
+[limits.surface_oxygen]
+maximum_normalized_rmse = 0.730699179585211
+establishing_run = "OPTUNA_76"
+
+[limits.bottom_oxygen]
+maximum_normalized_rmse = 0.653996725890968
+establishing_run = "D12_2005"
