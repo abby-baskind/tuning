@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Iterable
 
 import gsw
+import h5py
 import numpy as np
 import pandas as pd
 
@@ -442,8 +443,100 @@ def _load_nes_lter(path: Path) -> pd.DataFrame:
     return _finalize(frame)
 
 
+def _load_rebuck(path: Path) -> pd.DataFrame:
+    """Load Gulf of Maine nutrient observations (Townsend et al. 2013; the "Rebuck" file); source concentrations are in µM.
+
+    These rows get source = "GoM".
+    """
+    with h5py.File(path, "r") as source:
+        def values(name: str) -> np.ndarray:
+            return np.asarray(source[name]).reshape(-1).astype(float)
+
+        raw = pd.DataFrame(
+            {
+                "nox": values("NO3_NO2"),
+                "flag": values("flag_NO3_NO2"),
+                "phosphate": values("PO4"),
+                "phosphate_flag": values("flag_PO4"),
+                "silicate": values("SiO4"),
+                "silicate_flag": values("flag_SiO4"),
+                "latitude": values("lat"),
+                "longitude": values("lon"),
+                "depth_m": values("sdepth"),
+                "year": values("year"),
+                "month": values("month"),
+                "day": values("day"),
+                "temperature_c": values("T"),
+                "practical_salinity": values("S"),
+            }
+        )
+    nox = _measurement(raw, "nox").where(
+        (raw["flag"] == 0) & (raw["nox"] >= 0)
+    )
+    phosphate = _measurement(raw, "phosphate").where(
+        (raw["phosphate_flag"] == 0) & (raw["phosphate"] >= 0)
+    )
+    silicate = _measurement(raw, "silicate").where(
+        (raw["silicate_flag"] == 0) & (raw["silicate"] >= 0)
+    )
+    date_parts = raw[["year", "month", "day"]].copy()
+    for column in date_parts:
+        date_parts[column] = date_parts[column].where(
+            date_parts[column].mod(1).eq(0)
+        ).astype("Int64").astype("string")
+    date_text = (
+        date_parts["year"]
+        + "-"
+        + date_parts["month"].str.zfill(2)
+        + "-"
+        + date_parts["day"].str.zfill(2)
+    )
+    dates = pd.to_datetime(date_text, format="%Y-%m-%d", errors="coerce", utc=True)
+    frame = pd.DataFrame(
+        {
+            "source": "GoM",
+            "cruise_id": pd.NA,
+            "sample_id": pd.Series(raw.index.astype(str), dtype="string"),
+            "station_id": pd.NA,
+            "observation_type": "discrete",
+            "datetime_utc": dates,
+            "longitude": raw["longitude"],
+            "latitude": raw["latitude"],
+            "depth_m": _measurement(raw, "depth_m"),
+            "pressure_dbar": np.nan,
+            "pressure_source": pd.NA,
+            "temperature_c": _measurement(raw, "temperature_c"),
+            "practical_salinity": _measurement(raw, "practical_salinity"),
+            "nitrate_umol_kg": np.nan,
+            "nitrite_umol_kg": np.nan,
+            "nox_umol_kg": np.nan,
+            "nox_umol_l": nox,
+            "analyte_basis": pd.Series("NO3+NO2_reported", index=raw.index).where(nox.notna()),
+            "nutrient_flag": raw["flag"],
+            "nox_flag": raw["flag"],
+            "silicate_umol_kg": np.nan,
+            "silicate_umol_l": silicate,
+            "silicate_flag": raw["silicate_flag"],
+            "ammonium_umol_kg": np.nan,
+            "ammonium_umol_l": np.nan,
+            "ammonium_flag": np.nan,
+            "phosphate_umol_kg": np.nan,
+            "phosphate_umol_l": phosphate,
+            "phosphate_flag": raw["phosphate_flag"],
+            "oxygen_umol_kg": np.nan,
+            "oxygen_umol_l": np.nan,
+            "oxygen_flag": np.nan,
+            "oxygen_basis": pd.NA,
+            "source_file": str(path),
+        }
+    )
+    return _finalize(frame)
+
+
 def load_marine_boundary_observations(
     observation_root: str | Path,
+    *,
+    rebuck_path: str | Path | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Load quality-controlled nutrient observations and a source inventory."""
 
@@ -457,6 +550,11 @@ def load_marine_boundary_observations(
     frames.extend(_load_ocads_csv(resolved[source], source) for source in OCADS_SOURCES)
     frames.append(_load_ecoa3(resolved["ECOA-3"]))
     frames.append(_load_nes_lter(resolved["NES-LTER"]))
+    if rebuck_path is not None:
+        rebuck_file = Path(rebuck_path)
+        if not rebuck_file.is_file():
+            raise FileNotFoundError(f"Rebuck observation file not found: {rebuck_file}")
+        frames.append(_load_rebuck(rebuck_file))
     observations = pd.concat(frames, ignore_index=True, sort=False)
 
     inventory_rows = []
@@ -481,6 +579,20 @@ def load_marine_boundary_observations(
                 "status": "included",
                 "quality_samples": count,
                     "standardized_rows": int(source_rows.sum()),
+            }
+        )
+    if rebuck_path is not None:
+        rebuck_rows = observations["source"] == "GoM"
+        inventory_rows.append(
+            {
+                "source": "GoM",
+                "file": str(rebuck_path),
+                "status": "included_flag_0",
+                "quality_samples": int(observations.loc[rebuck_rows, "nox_umol_l"].notna().sum()),
+                "quality_nox_samples": int(observations.loc[rebuck_rows, "nox_umol_l"].notna().sum()),
+                "quality_phosphate_samples": int(observations.loc[rebuck_rows, "phosphate_umol_l"].notna().sum()),
+                "quality_silicate_samples": int(observations.loc[rebuck_rows, "silicate_umol_l"].notna().sum()),
+                "standardized_rows": int(rebuck_rows.sum()),
             }
         )
     inventory = pd.DataFrame(inventory_rows)

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
+import shutil
 from pathlib import Path
+from typing import Iterable
 
 import numpy as np
 import pandas as pd
@@ -24,6 +27,7 @@ def nox_observation_support_by_boundary(
     observations: pd.DataFrame,
     grid_path: str | Path,
     *,
+    weighting_method: str = "gaussian",
     scale_km: float = DEFAULT_PROXIMITY_SCALE_KM,
     max_distance_km: float = DEFAULT_MAX_DISTANCE_KM,
 ) -> pd.DataFrame:
@@ -32,6 +36,7 @@ def nox_observation_support_by_boundary(
     weighted = add_boundary_proximity(
         observations,
         grid_path,
+        weighting_method=weighting_method,
         scale_km=scale_km,
         max_distance_km=max_distance_km,
     )
@@ -45,7 +50,9 @@ def nox_observation_support_by_boundary(
                 "nearest_sample_km": float(distance.min()),
                 "nox_samples_within_50_km": int((distance <= 50.0).sum()),
                 "nox_samples_within_100_km": int((distance <= 100.0).sum()),
-                "nox_samples_with_positive_weight": int((distance <= max_distance_km).sum()),
+                "nox_samples_with_positive_weight": int(
+                    (quality[f"weight_{side}"] > 0).sum()
+                ),
             }
         )
     return pd.DataFrame(rows)
@@ -57,6 +64,7 @@ def build_no3_scaling_climatology(
     grid_path: str | Path,
     *,
     depth_edges_m: np.ndarray = DEFAULT_DEPTH_EDGES_M,
+    weighting_method: str = "gaussian",
     scale_km: float = DEFAULT_PROXIMITY_SCALE_KM,
     max_distance_km: float = DEFAULT_MAX_DISTANCE_KM,
     minimum_model_mean: float = 1.0e-6,
@@ -71,6 +79,7 @@ def build_no3_scaling_climatology(
     weighted = add_boundary_proximity(
         observations,
         grid_path,
+        weighting_method=weighting_method,
         scale_km=scale_km,
         max_distance_km=max_distance_km,
     )
@@ -102,7 +111,11 @@ def build_no3_scaling_climatology(
         )
         scaling["boundary"] = side
         rows.append(scaling)
-    return pd.concat(rows, ignore_index=True)
+    result = pd.concat(rows, ignore_index=True)
+    result.attrs["weighting_method"] = weighting_method
+    result.attrs["scale_km"] = float(scale_km)
+    result.attrs["max_distance_km"] = float(max_distance_km)
+    return result
 
 
 def candidate_no3_array(
@@ -188,6 +201,8 @@ def update_no3_variables_in_place(
     grid_path: str | Path,
     *,
     depth_edges_m: np.ndarray = DEFAULT_DEPTH_EDGES_M,
+    weighting_method: str = "gaussian",
+    scale_km: float = DEFAULT_PROXIMITY_SCALE_KM,
 ) -> pd.DataFrame:
     """Update only west, east, and south NO3 arrays in an existing copy."""
 
@@ -210,8 +225,10 @@ def update_no3_variables_in_place(
             variable[:] = values.astype(variable.dtype)
             variable.setncattr(
                 "candidate_method",
-                "current horizontal pattern scaled to proximity-weighted observed NOx by month and depth",
+                "current horizontal pattern scaled to observed NOx by month and physical depth",
             )
+            variable.setncattr("candidate_weighting_method", weighting_method)
+            variable.setncattr("candidate_gaussian_scale_km", float(scale_km))
         dataset.sync()
 
     rows = []
@@ -232,3 +249,112 @@ def update_no3_variables_in_place(
                 }
             )
     return pd.DataFrame(rows)
+
+
+def annual_boundary_files(
+    boundary_root: str | Path,
+    years: Iterable[int],
+    *,
+    pattern: str = "*_Baskind_TS.nc",
+) -> list[Path]:
+    """Resolve one annual boundary file for each requested year."""
+
+    root = Path(boundary_root)
+    available = {}
+    for path in root.glob(pattern):
+        match = re.search(r"_(\d{4})_Baskind_TS\.nc$", path.name)
+        if match:
+            available[int(match.group(1))] = path
+    requested = [int(year) for year in years]
+    missing = [year for year in requested if year not in available]
+    if missing:
+        raise FileNotFoundError(
+            f"No annual boundary files for years {missing} in {root}"
+        )
+    if not requested:
+        raise ValueError("At least one boundary year is required")
+    return [available[year] for year in requested]
+
+
+def write_no3_boundary_files(
+    observations: pd.DataFrame,
+    boundary_files: Iterable[str | Path],
+    grid_path: str | Path,
+    output_directory: str | Path,
+    *,
+    weighting_method: str = "gaussian",
+    scale_km: float = DEFAULT_PROXIMITY_SCALE_KM,
+    max_distance_km: float = DEFAULT_MAX_DISTANCE_KM,
+    depth_edges_m: np.ndarray = DEFAULT_DEPTH_EDGES_M,
+    data_selection: str = "all configured observations",
+) -> pd.DataFrame:
+    """Write NO3-only candidate copies for selected annual boundary files.
+
+    Source files are copied into a new output directory. Only NO3_west,
+    NO3_east, and NO3_south are updated; existing files are never overwritten.
+    Results are staged in a sibling directory and published only after all
+    requested annual files and their audit have been written successfully.
+    """
+
+    sources = [Path(path) for path in boundary_files]
+    if not sources:
+        raise ValueError("At least one annual boundary file is required")
+    missing_sources = [path for path in sources if not path.is_file()]
+    if missing_sources:
+        raise FileNotFoundError(
+            "Missing annual boundary files:\n" + "\n".join(map(str, missing_sources))
+        )
+    if weighting_method not in {"gaussian", "unweighted"}:
+        raise ValueError("weighting_method must be 'gaussian' or 'unweighted'")
+
+    output = Path(output_directory)
+    staging = output.with_name(f"{output.name}.building")
+    if output.exists() or staging.exists():
+        raise FileExistsError(
+            f"Output or staging directory already exists: {output} ; {staging}"
+        )
+    staging.mkdir(parents=True)
+
+    audit_rows = []
+    for source in sources:
+        scaling = build_no3_scaling_climatology(
+            observations,
+            source,
+            grid_path,
+            depth_edges_m=depth_edges_m,
+            weighting_method=weighting_method,
+            scale_km=scale_km,
+            max_distance_km=max_distance_km,
+        )
+        destination = staging / source.name
+        shutil.copy2(source, destination)
+        annual_audit = update_no3_variables_in_place(
+            destination,
+            scaling,
+            grid_path,
+            depth_edges_m=depth_edges_m,
+            weighting_method=weighting_method,
+            scale_km=scale_km,
+        )
+        annual_audit["source_file"] = str(source)
+        annual_audit["output_file"] = str(output / destination.name)
+        annual_audit["weighting_method"] = weighting_method
+        annual_audit["scale_km"] = float(scale_km)
+        annual_audit["max_distance_km"] = float(max_distance_km)
+        annual_audit["data_selection"] = data_selection
+        audit_rows.append(annual_audit)
+
+    audit = pd.concat(audit_rows, ignore_index=True)
+    audit.to_csv(staging / "no3_boundary_write_audit.csv", index=False)
+    (staging / "README.txt").write_text(
+        "NO3-only observation-based boundary candidate files.\n"
+        f"Weighting: {weighting_method}; Gaussian scale: {scale_km:g} km; "
+        f"maximum distance: {max_distance_km:g} km.\n"
+        f"Observation selection: {data_selection}.\n"
+        "Only NO3_west, NO3_east, and NO3_south were updated. Other variables "
+        "were copied from the source annual files.\n"
+        "See no3_boundary_write_audit.csv for per-file summaries.\n",
+        encoding="utf-8",
+    )
+    staging.rename(output)
+    return audit

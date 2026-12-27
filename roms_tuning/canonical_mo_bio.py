@@ -37,16 +37,17 @@ HYPERVOLUME_REFERENCE_ATTR = "Hypervolume Reference Point"
 HYPERVOLUME_VERSION_ATTR = "Hypervolume Reference Version"
 ARCHIVED_V2_STUDY_NAME = "model_calibration_bio_canonical_v2"
 ARCHIVED_NIT_STUDY_NAME = "model_calibration_bio_canonical_v2_nit"
-DEFAULT_STUDY_NAME = "model_calibration_bio_canonical_v3_no3"
-DEFAULT_DATABASE_NAME = "model_calibration_bio_canonical_v3_no3.db"
-DEFAULT_RUN_NAME_PREFIX = "CB3N_"
-DEFAULT_ARTIFACT_NAMESPACE = "v3_no3"
+DEFAULT_STUDY_NAME = "model_calibration_bio_canonical_cbn"
+DEFAULT_DATABASE_NAME = "model_calibration_bio_canonical_cbn.db"
+DEFAULT_RUN_NAME_PREFIX = "CBN_"
+DEFAULT_ARTIFACT_NAMESPACE = "cbn"
 ARCHIVED_GP_MAX_TRIAL_NUMBER = 133
 DEFAULT_PROJECT_ROOT = repository_root()
 DEFAULT_CONFIG_ROOT = DEFAULT_PROJECT_ROOT / "config"
 DEFAULT_COMPONENTS_FILE = DEFAULT_CONFIG_ROOT / "canonical_mo_bio_components_no3.csv"
-DEFAULT_PRIORS_FILE = DEFAULT_CONFIG_ROOT / "canonical_parameter_priors_nit.csv"
+DEFAULT_PRIORS_FILE = DEFAULT_CONFIG_ROOT / "canonical_parameter_priors_cbn.csv"
 DEFAULT_GUARDRAILS_FILE = DEFAULT_CONFIG_ROOT / "canonical_no3_guardrails.toml"
+DEFAULT_OPENING_TRIALS_FILE = DEFAULT_CONFIG_ROOT / "canonical_cbn_opening_trials.toml"
 _DEFAULT_PATHS = load_project_paths()
 DEFAULT_OPTIMIZATION_ROOT = _DEFAULT_PATHS.optimization_root
 DEFAULT_COST_ROOT = _DEFAULT_PATHS.cost_root
@@ -80,6 +81,9 @@ GUARDRAIL_VIOLATIONS_ATTR = "Canonical Guardrail Violations"
 GUARDRAIL_NUMERICAL_EPSILON = 1.0e-12
 
 OPTIMIZER_FAMILY_PREFIXES = (
+    ("O66X_", "Chlorophyll bridge experiment"),
+    ("C6CHL_", "Chlorophyll bridge experiment"),
+    ("CBN_", "Canonical CBN TPE"),
     ("CB3N_", "Canonical nitrate-guarded TPE"),
     ("CB2E1_", "Canonical nitrogen TPE"),
     ("OPTUNA_BIO_CANONICAL_V2_", "Canonical v2 TPE"),
@@ -152,19 +156,32 @@ CANONICAL_STUDY_PROFILES = {
     ),
     "v3_no3": CanonicalStudyProfile(
         key="v3_no3",
+        study_name="model_calibration_bio_canonical_v3_no3",
+        database_name="model_calibration_bio_canonical_v3_no3.db",
+        priors_filename="canonical_parameter_priors_nit.csv",
+        components_filename="canonical_mo_bio_components_no3.csv",
+        objective_version=OBJECTIVE_VERSION,
+        run_name_prefix="CB3N_",
+        artifact_namespace="v3_no3",
+        isolate_objective_artifacts=True,
+        writable=False,
+        description="Completed nitrate-prioritized canonical v3 study; diagnostics only.",
+    ),
+    "cbn": CanonicalStudyProfile(
+        key="cbn",
         study_name=DEFAULT_STUDY_NAME,
         database_name=DEFAULT_DATABASE_NAME,
-        priors_filename="canonical_parameter_priors_nit.csv",
+        priors_filename="canonical_parameter_priors_cbn.csv",
         components_filename="canonical_mo_bio_components_no3.csv",
         objective_version=OBJECTIVE_VERSION,
         run_name_prefix=DEFAULT_RUN_NAME_PREFIX,
         artifact_namespace=DEFAULT_ARTIFACT_NAMESPACE,
         isolate_objective_artifacts=True,
         writable=True,
-        description="Active nitrate-prioritized canonical v3 study with frozen pH/DO guardrails.",
+        description="Active CBN study with nitrate-prioritized objectives and frozen pH/DO guardrails.",
     ),
 }
-ACTIVE_CANONICAL_PROFILE = "v3_no3"
+ACTIVE_CANONICAL_PROFILE = "cbn"
 
 
 def canonical_study_profile(key: str = ACTIVE_CANONICAL_PROFILE) -> CanonicalStudyProfile:
@@ -230,7 +247,7 @@ def freeze_hypervolume_reference_from_history(
         raise ValueError("No feasible historical objectives are available for hypervolume")
     reference = [float(usable[column].max() * margin) for column in OBJECTIVE_COLUMNS]
     study.set_user_attr(HYPERVOLUME_REFERENCE_ATTR, reference)
-    study.set_user_attr(HYPERVOLUME_VERSION_ATTR, "canonical_v3_no3_feasible_history_v1")
+    study.set_user_attr(HYPERVOLUME_VERSION_ATTR, "canonical_no3_feasible_history_v1")
     study.set_user_attr("Hypervolume Reference Margin", float(margin))
     return reference
 
@@ -1858,6 +1875,116 @@ def canonical_search_space(
     return priors, numeric_bounds, categorical_choices
 
 
+def load_opening_trials(path: Path = DEFAULT_OPENING_TRIALS_FILE) -> list[dict[str, Any]]:
+    """Load and validate one-time targeted trials for a new canonical study."""
+
+    with Path(path).open("rb") as stream:
+        payload = tomllib.load(stream)
+    trials = payload.get("trials", [])
+    if not isinstance(trials, list) or not trials:
+        raise ValueError(f"Opening-trial file {path} must define at least one [[trials]] entry")
+    required = {"key", "purpose", "source_run"}
+    keys: set[str] = set()
+    normalized: list[dict[str, Any]] = []
+    for entry in trials:
+        missing = sorted(required.difference(entry))
+        if missing:
+            raise ValueError(f"Opening trial is missing fields {missing}: {entry}")
+        key = str(entry["key"])
+        if key in keys:
+            raise ValueError(f"Duplicate opening-trial key {key!r}")
+        keys.add(key)
+        normalized.append({
+            "key": key,
+            "purpose": str(entry["purpose"]),
+            "source_run": str(entry["source_run"]),
+            "parameter_overrides": dict(entry.get("parameter_overrides", {})),
+            "fixed_parameter_overrides": dict(entry.get("fixed_parameter_overrides", {})),
+        })
+    return normalized
+
+
+def enqueue_opening_trials(
+    study: Any,
+    archive: pd.DataFrame,
+    *,
+    numeric_bounds: Mapping[str, Sequence[float]],
+    categorical_choices: Mapping[str, Sequence[Any]],
+    opening_trials_file: Path = DEFAULT_OPENING_TRIALS_FILE,
+) -> pd.DataFrame:
+    """Idempotently enqueue the explicitly approved CBN opening trials."""
+
+    existing = {
+        trial.user_attrs.get("Opening Trial Key"): trial
+        for trial in study.trials
+        if trial.user_attrs.get("Opening Trial Key")
+    }
+    records: list[dict[str, Any]] = []
+    for specification in load_opening_trials(opening_trials_file):
+        key = specification["key"]
+        if key in existing:
+            trial = existing[key]
+            records.append({
+                "Opening Trial Key": key,
+                "Purpose": specification["purpose"],
+                "Source Run": specification["source_run"],
+                "Status": "already present",
+                "Trial Number": trial.number,
+                "Trial State": trial.state.name,
+            })
+            continue
+        source = archive.loc[
+            archive["Run Name"].astype(str).eq(specification["source_run"])
+        ]
+        if len(source) != 1:
+            raise ValueError(
+                f"Opening trial {key!r} requires exactly one source row "
+                f"{specification['source_run']!r}; found {len(source)}"
+            )
+        row = source.iloc[0]
+        overrides = specification["parameter_overrides"]
+        params: dict[str, Any] = {}
+        for parameter, bounds in numeric_bounds.items():
+            value = overrides.get(parameter, row.get(parameter))
+            value = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+            if not np.isfinite(value):
+                raise ValueError(f"Opening trial {key!r} has no finite {parameter!r}")
+            if not (float(bounds[0]) <= float(value) <= float(bounds[1])):
+                raise ValueError(
+                    f"Opening trial {key!r} value {parameter}={value} is outside "
+                    f"candidate bounds {tuple(bounds)}"
+                )
+            params[parameter] = float(value)
+        for parameter, choices in categorical_choices.items():
+            value = overrides.get(parameter, row.get(parameter))
+            if value not in choices:
+                raise ValueError(
+                    f"Opening trial {key!r} value {parameter}={value!r} is not in "
+                    f"{list(choices)!r}"
+                )
+            params[parameter] = value
+        study.enqueue_trial(
+            params,
+            user_attrs={
+                "Opening Trial Key": key,
+                "Opening Trial Purpose": specification["purpose"],
+                "Opening Trial Source Run": specification["source_run"],
+                "Fixed Parameter Overrides": specification["fixed_parameter_overrides"],
+                "Origin": "CBN targeted opening trial",
+            },
+        )
+        queued = study.trials[-1]
+        records.append({
+            "Opening Trial Key": key,
+            "Purpose": specification["purpose"],
+            "Source Run": specification["source_run"],
+            "Status": "enqueued",
+            "Trial Number": queued.number,
+            "Trial State": queued.state.name,
+        })
+    return pd.DataFrame(records)
+
+
 def canonical_study_fingerprint(
     numeric_bounds: Mapping[str, Sequence[float]],
     categorical_choices: Mapping[str, Sequence[Any]],
@@ -2011,6 +2138,15 @@ def prepare_study(
         ),
         errors="coerce",
     )
+    cb3n_mask = valid["Run Name"].astype(str).str.startswith("CB3N_")
+    valid.loc[cb3n_mask, "Source Study"] = "model_calibration_bio_canonical_v3_no3"
+    valid.loc[cb3n_mask, "Generation Sampler"] = "TPESampler"
+    valid.loc[cb3n_mask, "Source Trial Number"] = pd.to_numeric(
+        valid.loc[cb3n_mask, "Run Name"].astype(str).str.extract(
+            r"^CB3N_(\d+)", expand=False
+        ),
+        errors="coerce",
+    )
     archived_nit_mask = valid["Run Name"].astype(str).str.startswith("CB2E1_")
     valid.loc[archived_nit_mask, "Source Study"] = ARCHIVED_NIT_STUDY_NAME
     valid.loc[archived_nit_mask, "Generation Sampler"] = "TPESampler"
@@ -2040,6 +2176,7 @@ def prepare_study(
         objective_columns=OBJECTIVE_COLUMNS,
         objective_version=OBJECTIVE_VERSION,
         numeric_import_policy="observed_support",
+        categorical_import_policy="compatible_only",
         origin_prefixes={
             prefix: label for prefix, label in OPTIMIZER_FAMILY_PREFIXES
         },

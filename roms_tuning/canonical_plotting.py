@@ -21,6 +21,8 @@ from . import canonical_mo_bio as cmo
 
 UPPER_BAY_STATIONS = {"PD", "BR", "CP"}
 OPTIMIZER_FAMILY_COLORS = {
+    "Chlorophyll bridge experiment": "#8C6D31",
+    "Canonical CBN TPE": "#1B9E77",
     "Canonical nitrate-guarded TPE": "#00796B",
     "Canonical nitrogen TPE": "#CC79A7",
     "Canonical v2 TPE": "#6F4EAF",
@@ -33,6 +35,47 @@ OPTIMIZER_FAMILY_COLORS = {
     "Unknown": "#999999",
 }
 
+FIGURE_LABELS = {
+    "Canonical Cost": "Cost",
+    "Canonical Bottom pH Objective": "Bottom pH nRMSE",
+    "Canonical CBN TPE": "CBN TPE",
+    "Canonical nitrate-guarded TPE": "Nitrate-guarded TPE",
+    "Canonical nitrogen TPE": "Nitrogen TPE",
+    "Canonical v2 TPE": "v2 TPE",
+    "Canonical TPE": "TPE",
+}
+
+
+def figure_label(value: Any) -> str:
+    """Return a concise, audience-facing label without changing stored names."""
+
+    return FIGURE_LABELS.get(str(value), str(value))
+
+
+COMPONENT_UNITS = {
+    "surface_ph": "pH units",
+    "bottom_ph": "pH units",
+    "surface_oxygen": "mmol m⁻³",
+    "bottom_oxygen": "mmol m⁻³",
+    "surface_no3": "mmol N m⁻³",
+    "bottom_no3": "mmol N m⁻³",
+    "surface_nh4": "mmol N m⁻³",
+    "bottom_nh4": "mmol N m⁻³",
+    "surface_si": "mmol Si m⁻³",
+    "bottom_si": "mmol Si m⁻³",
+    "secchi_depth": "m",
+    "sod": "flux units",
+}
+
+CHLOROPHYLL_EXPERIMENT_RUNS = (
+    "O66X_REPRO",
+    "O66X_CHL_CURRENT",
+    "O66X_CHL_REVERSE",
+    "O66X_CHL_LOW",
+    "O66X_CHL_LOW12",
+    "O66X_CHL_LOW21",
+)
+
 
 def _finish(fig, output: Path | None, *, dpi: int = 220) -> None:
     fig.tight_layout()
@@ -44,13 +87,13 @@ def _finish(fig, output: Path | None, *, dpi: int = 220) -> None:
 
 
 def _trial_optimizer_family(trial: Any) -> str:
-    family = trial.user_attrs.get("Evidence Origin")
-    if family:
-        return str(family)
     run_name = trial.user_attrs.get(
         "Actual Run Name", trial.user_attrs.get("Run Name", "")
     )
-    return cmo.optimizer_family(run_name)
+    inferred = cmo.optimizer_family(run_name)
+    if inferred == "Chlorophyll bridge experiment":
+        return inferred
+    return str(trial.user_attrs.get("Evidence Origin") or inferred)
 
 
 def _heatmap(
@@ -74,6 +117,245 @@ def _heatmap(
         annotations = annotation_values.to_numpy(dtype=float) if annotation_values is not None else matrix
         for row, column in np.argwhere(np.isfinite(matrix)):
             ax.text(column, row, format(annotations[row, column], fmt), ha="center", va="center", fontsize=7)
+
+
+def top_run_metric_tables(
+    archive: pd.DataFrame,
+    components: pd.DataFrame,
+    *,
+    study: Any | None = None,
+    run_name_prefix: str = "CBN_",
+    near_pareto_count: int = 5,
+    recent_count: int = 4,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Return selected-run overview plus dimensional and normalized RMSE tables.
+
+    The selection contains every feasible exact-front run, the strongest rows
+    from the first near-Pareto layer (internal rank 1), and the most recently
+    completed native trials. Duplicate runs are retained only once.
+    """
+
+    required = {"Run Name", "Pareto Rank", *cmo.OBJECTIVE_COLUMNS}
+    missing = sorted(required.difference(archive.columns))
+    if missing:
+        raise ValueError(f"Archive is missing top-run columns: {missing}")
+    frame = archive.copy()
+    feasible = (
+        frame[cmo.GUARDRAIL_FEASIBLE_ATTR].fillna(False).eq(True)
+        if cmo.GUARDRAIL_FEASIBLE_ATTR in frame
+        else pd.Series(True, index=frame.index)
+    )
+    rank = pd.to_numeric(frame["Pareto Rank"], errors="coerce")
+    exact = frame.loc[feasible & rank.eq(0)].sort_values(
+        [cmo.OBJECTIVE_COLUMNS[0], cmo.OBJECTIVE_COLUMNS[1]]
+    )
+    near = frame.loc[feasible & rank.eq(1)].copy()
+    near_sort = [
+        column for column in ["Normalized Ideal Distance", *cmo.OBJECTIVE_COLUMNS]
+        if column in near
+    ]
+    near = near.sort_values(near_sort).head(int(near_pareto_count))
+
+    reasons: dict[str, list[str]] = {}
+    ordered_names: list[str] = []
+    for label, rows in (("Exact Pareto front", exact), ("First near-Pareto front", near)):
+        for name in rows["Run Name"].astype(str):
+            reasons.setdefault(name, []).append(label)
+            if name not in ordered_names:
+                ordered_names.append(name)
+
+    if study is not None:
+        recent_trials = [
+            trial for trial in study.trials
+            if trial.state.name == "COMPLETE"
+            and str(trial.user_attrs.get("Run Name", "")).startswith(run_name_prefix)
+        ]
+        recent_trials.sort(
+            key=lambda trial: (
+                trial.datetime_complete or trial.datetime_start,
+                trial.number,
+            ),
+            reverse=True,
+        )
+        for trial in recent_trials[: int(recent_count)]:
+            name = str(trial.user_attrs.get("Run Name"))
+            reasons.setdefault(name, []).append("Recent CBN trial")
+            if name not in ordered_names:
+                ordered_names.append(name)
+
+    selected = frame.loc[frame["Run Name"].astype(str).isin(ordered_names)].copy()
+    selected["Selection"] = selected["Run Name"].astype(str).map(
+        lambda name: "; ".join(reasons.get(name, []))
+    )
+    order = {name: index for index, name in enumerate(ordered_names)}
+    selected["_order"] = selected["Run Name"].astype(str).map(order)
+    overview_columns = [
+        column for column in [
+            "Run Name", "Selection", "Pareto Rank", *cmo.OBJECTIVE_COLUMNS,
+            cmo.GUARDRAIL_FEASIBLE_ATTR, cmo.GUARDRAIL_VIOLATIONS_ATTR,
+            "Evidence Origin",
+        ] if column in selected
+    ]
+    overview = selected.sort_values("_order")[overview_columns].reset_index(drop=True)
+
+    metric_rows = components.loc[
+        components["Run Name"].astype(str).isin(ordered_names)
+        & components["include_in_total"].eq(True)
+        & components["status"].eq("calculated")
+    ].copy()
+    metric_rows["Target"] = metric_rows.apply(
+        lambda row: (
+            f"{row.get('label', row['component'])} "
+            f"[{COMPONENT_UNITS.get(str(row['component']), 'native units')}]"
+        ),
+        axis=1,
+    )
+    dimensional = metric_rows.pivot_table(
+        index="Run Name", columns="Target", values="rmse", aggfunc="last"
+    ).reindex(ordered_names)
+    normalized = metric_rows.pivot_table(
+        index="Run Name", columns="Target", values="normalized_rmse", aggfunc="last"
+    ).reindex(ordered_names)
+    return overview, dimensional, normalized
+
+
+def plot_top_run_dimensional_rmse(
+    dimensional_rmse: pd.DataFrame,
+    *,
+    output: Path | None = None,
+) -> None:
+    """Plot unit-aware RMSE values with within-variable relative coloring."""
+
+    if dimensional_rmse.empty:
+        return
+    low = dimensional_rmse.min(axis=0)
+    span = dimensional_rmse.max(axis=0) - low
+    relative = dimensional_rmse.subtract(low, axis=1).divide(
+        span.replace(0, 1.0), axis=1
+    )
+    fig, ax = plt.subplots(
+        figsize=(max(12, 1.05 * len(relative.columns)), max(4, 0.48 * len(relative)))
+    )
+    _heatmap(
+        ax,
+        relative,
+        title="Top-run dimensional RMSE (lower is better)",
+        colorbar_label="Within-variable relative RMSE",
+        cmap="YlOrRd",
+        fmt=".3g",
+        annotation_values=dimensional_rmse,
+    )
+    _finish(fig, output)
+
+
+def chlorophyll_tradeoff_tables(
+    archive: pd.DataFrame,
+    components: pd.DataFrame,
+    *,
+    run_names: Sequence[str] = CHLOROPHYLL_EXPERIMENT_RUNS,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return controlled O66X chlorophyll objective and RMSE comparisons."""
+
+    valid_archive = archive.copy()
+    if "Objective Status" in valid_archive:
+        valid_archive = valid_archive.loc[valid_archive["Objective Status"].eq("valid")]
+    finite_objectives = np.isfinite(
+        valid_archive[list(cmo.OBJECTIVE_COLUMNS)].apply(pd.to_numeric, errors="coerce")
+    ).all(axis=1)
+    valid_archive = valid_archive.loc[finite_objectives]
+    names = [
+        name for name in run_names
+        if valid_archive["Run Name"].astype(str).eq(name).any()
+    ]
+    columns = [
+        column for column in [
+            "Run Name", "Chl2cs1_m", "Chl2cs2_m", *cmo.OBJECTIVE_COLUMNS,
+            cmo.GUARDRAIL_FEASIBLE_ATTR,
+        ] if column in valid_archive
+    ]
+    overview = valid_archive.loc[
+        valid_archive["Run Name"].astype(str).isin(names), columns
+    ].copy()
+    order = {name: index for index, name in enumerate(names)}
+    overview["_order"] = overview["Run Name"].map(order)
+    overview = overview.sort_values("_order").drop(columns="_order").reset_index(drop=True)
+    overview["Chl2c pair"] = overview.apply(
+        lambda row: f"{float(row['Chl2cs1_m']):g}/{float(row['Chl2cs2_m']):g}",
+        axis=1,
+    )
+    rows = components.loc[
+        components["Run Name"].astype(str).isin(names)
+        & components["include_in_total"].eq(True)
+        & components["status"].eq("calculated")
+    ].copy()
+    rows["Target"] = rows.apply(
+        lambda row: f"{row.get('label', row['component'])} [{COMPONENT_UNITS.get(str(row['component']), 'native units')}]",
+        axis=1,
+    )
+    dimensional = rows.pivot_table(
+        index="Run Name", columns="Target", values="rmse", aggfunc="last"
+    ).reindex(names)
+    return overview, dimensional
+
+
+def plot_chlorophyll_tradeoffs(
+    overview: pd.DataFrame,
+    dimensional_rmse: pd.DataFrame,
+    *,
+    reference_run: str = "O66X_REPRO",
+    output: Path | None = None,
+) -> None:
+    """Plot objective tradeoffs and dimensional-RMSE changes for Chl2c tests."""
+
+    if overview.empty or dimensional_rmse.empty:
+        return
+    if reference_run not in dimensional_rmse.index:
+        raise ValueError(f"Chlorophyll reference run {reference_run!r} is unavailable")
+    delta = dimensional_rmse.subtract(dimensional_rmse.loc[reference_run], axis=1)
+    relative_delta = delta.divide(
+        dimensional_rmse.loc[reference_run].abs().replace(0, np.nan), axis=1
+    )
+    figure, axes = plt.subplots(
+        1, 2, figsize=(max(16, 1.0 * len(delta.columns) + 7), max(5, 0.5 * len(delta)))
+    )
+    for _, row in overview.iterrows():
+        x_value = float(row[cmo.OBJECTIVE_COLUMNS[0]])
+        y_value = float(row[cmo.OBJECTIVE_COLUMNS[1]])
+        axes[0].scatter(
+            x_value,
+            y_value,
+            s=65,
+        )
+        axes[0].annotate(
+            f"{row['Run Name']}\n{row['Chl2c pair']}",
+            (x_value, y_value),
+            xytext=(5, 5), textcoords="offset points", fontsize=8,
+        )
+    axes[0].set(
+        xlabel=figure_label(cmo.OBJECTIVE_COLUMNS[0]),
+        ylabel=figure_label(cmo.OBJECTIVE_COLUMNS[1]),
+        title="Controlled Chl2c objective tradeoffs",
+    )
+    axes[0].grid(alpha=0.25)
+    limit = float(np.nanmax(np.abs(relative_delta.to_numpy(dtype=float))))
+    limit = limit if np.isfinite(limit) and limit > 0 else 1.0
+    image = axes[1].imshow(
+        relative_delta.to_numpy(dtype=float), aspect="auto", interpolation="nearest",
+        cmap="RdBu_r", vmin=-limit, vmax=limit,
+    )
+    axes[1].set_xticks(np.arange(len(delta.columns)), delta.columns, rotation=45, ha="right")
+    axes[1].set_yticks(np.arange(len(delta.index)), delta.index)
+    axes[1].set_title(
+        f"RMSE change from {reference_run}\n"
+        "color = relative change; text = dimensional change"
+    )
+    for row, column in np.argwhere(np.isfinite(relative_delta.to_numpy(dtype=float))):
+        axes[1].text(
+            column, row, f"{delta.iat[row, column]:.3g}",
+            ha="center", va="center", fontsize=7,
+        )
+    figure.colorbar(image, ax=axes[1], shrink=0.82, label="Relative RMSE change (blue improves)")
+    _finish(figure, output)
 
 
 def plot_pareto_fronts(
@@ -112,9 +394,9 @@ def plot_pareto_fronts(
             ax.annotate(str(row["Run Name"]), (row[cost], row[bottom_ph]),
                         xytext=(5, 5), textcoords="offset points", fontsize=7, alpha=0.85)
     ax.set(
-        xlabel=f"{cost} (lower is better)",
-        ylabel=f"{bottom_ph} (lower is better)",
-        title=f"Canonical Pareto fronts through rank {maximum_rank}",
+        xlabel=f"{figure_label(cost)} (lower is better)",
+        ylabel=f"{figure_label(bottom_ph)} (lower is better)",
+        title=f"Pareto fronts through rank {maximum_rank}",
     )
     ax.grid(alpha=0.25, linestyle="--")
     ax.legend(fontsize=9)
@@ -172,7 +454,7 @@ def optimizer_family_objective_space(
     )
     family_handles = [
         Line2D([0], [0], marker="o", linestyle="none", markersize=7,
-               markerfacecolor=color, markeredgecolor="none", label=family)
+               markerfacecolor=color, markeredgecolor="none", label=figure_label(family))
         for family, color in OPTIMIZER_FAMILY_COLORS.items()
         if family in set(data["Evidence Origin"].astype(str))
     ]
@@ -195,9 +477,9 @@ def optimizer_family_objective_space(
     ax.legend(handles=[*year_handles, *status_handles], title="Year / Pareto status",
               fontsize=8, loc="lower left")
     ax.set(
-        xlabel=f"{cost} (lower is better)",
-        ylabel=f"{bottom_ph} (lower is better)",
-        title="Canonical objective space by optimizer family",
+        xlabel=f"{figure_label(cost)} (lower is better)",
+        ylabel=f"{figure_label(bottom_ph)} (lower is better)",
+        title="Objective space by optimizer family",
     )
     ax.grid(alpha=0.25, linestyle="--")
     _finish(fig, output)
@@ -226,11 +508,12 @@ def objective_distributions(
         violin["cmedians"].set_color("black")
         jitter = np.linspace(-0.055, 0.055, len(values)) if len(values) > 1 else np.array([0.0])
         axis.scatter(1 + jitter, values, color="black", alpha=0.35, s=16, zorder=3)
-        axis.set_xticks([1], [column])
+        display_column = figure_label(column)
+        axis.set_xticks([1], [display_column])
         axis.set_ylabel("Objective value")
-        axis.set_title(f"{column} distribution")
+        axis.set_title(f"{display_column} distribution")
         axis.grid(axis="y", alpha=0.25)
-    fig.suptitle(f"Completed canonical objective distributions (n={len(data)})")
+    fig.suptitle(f"Completed objective distributions (n={len(data)})")
     _finish(fig, output)
 
 
@@ -270,11 +553,14 @@ def objective_heatmap(
         matrix[column] = (matrix[column] - low) / (high - low) if high > low else 0.0
     matrix.columns = [*objective_columns, "Normalized ideal distance"]
     matrix.index = [f"R{int(rank)} | {name}" for rank, name in zip(data["Pareto Rank"], data["Run Name"])]
+    display_columns = {column: figure_label(column) for column in matrix.columns}
+    matrix = matrix.rename(columns=display_columns)
+    annotation_matrix = annotation_matrix.rename(columns=display_columns)
 
     fig, ax = plt.subplots(figsize=(11, max(5, 0.32 * len(matrix))))
     _heatmap(
         ax, matrix,
-        title=f"Canonical objective heatmap ({selection.replace('_', ' ')})",
+        title=f"Objective heatmap ({selection.replace('_', ' ')})",
         colorbar_label="Relative value within archive (lower is better)",
         cmap="viridis_r", fmt=".2f",
         annotation_values=annotation_matrix,
@@ -321,45 +607,93 @@ def plot_model_year_context(
     if not matched.empty:
         objective_axis.scatter(matched[cost], matched[bottom_ph], facecolors="none", edgecolors="black",
                                s=145, linewidths=1.5, label="Exact cross-year match", zorder=5)
-    objective_axis.set(xlabel=cost, ylabel=bottom_ph, title="Global canonical objective space")
+    objective_axis.set(
+        xlabel=figure_label(cost), ylabel=figure_label(bottom_ph),
+        title="Global objective space",
+    )
     objective_axis.grid(alpha=0.25)
     objective_axis.legend(title="Model year / marker", fontsize=9)
     coverage_axis.bar(
         year_summary["Model Year"].astype(str), year_summary["Runs"],
         color=[colors.get(int(year), "steelblue") for year in year_summary["Model Year"]],
     )
-    coverage_axis.set(xlabel="Model year", ylabel="Usable runs", title="Canonical archive coverage")
+    coverage_axis.set(xlabel="Model year", ylabel="Usable runs", title="Archive coverage")
     coverage_axis.grid(axis="y", alpha=0.25)
-    fig.suptitle("Canonical year context and exact cross-year matches", fontsize=15)
+    fig.suptitle("Year context and exact cross-year matches", fontsize=15)
     _finish(fig, None if output_directory is None else output_directory / "canonical_model_year_context.png")
 
     if comparisons.empty:
         return
+    plot_matched_year_changes(
+        comparisons, objective_columns,
+        output=None if output_directory is None else output_directory / "canonical_matched_year_changes.png",
+    )
+    plot_matched_parameter_groups(
+        matched, comparisons, objective_columns, colors=colors,
+        output=None if output_directory is None else output_directory / "canonical_matched_parameter_groups.png",
+    )
+
+
+def plot_matched_year_changes(
+    comparisons: pd.DataFrame,
+    objective_columns: Sequence[str],
+    *,
+    output: Path | None = None,
+    additional_metrics: Sequence[str] = (),
+) -> None:
+    """Plot later-minus-earlier objective changes for exact parameter matches."""
+
+    if comparisons.empty:
+        return
+    metrics = [*objective_columns, *additional_metrics]
     labels = comparisons["Earlier Run"].astype(str) + " → " + comparisons["Later Run"].astype(str)
     positions = np.arange(len(comparisons))
-    fig, axes = plt.subplots(1, 2, figsize=(20, max(6, 0.55 * len(comparisons) + 2)), sharey=True)
-    for axis, column in zip(axes, (f"Change in {cost}", f"Change in {bottom_ph}")):
+    fig, axes = plt.subplots(
+        1, len(metrics), figsize=(max(14, 5 * len(metrics) + 4), max(6, 0.4 * len(comparisons) + 2)),
+        sharey=True, squeeze=False,
+    )
+    for axis, metric in zip(axes[0], metrics):
+        column = f"Change in {metric}"
+        title = f"Change in {figure_label(metric)}"
         values = pd.to_numeric(comparisons[column], errors="coerce")
         point_colors = np.where(values <= 0, "seagreen", "firebrick")
         axis.axvline(0, color="black", linewidth=1.1)
         axis.hlines(positions, 0, values, color=point_colors, alpha=0.55)
         axis.scatter(values, positions, color=point_colors, s=60, zorder=3)
-        axis.set(xlabel="Later minus earlier (negative is better)", title=column)
+        axis.set(xlabel="Later minus earlier (negative is better)", title=title)
         axis.grid(axis="x", alpha=0.25)
-    axes[0].set_yticks(positions, labels, fontsize=9)
-    axes[0].invert_yaxis()
-    fig.suptitle("Exact parameter matches: canonical performance change", fontsize=15)
-    _finish(fig, None if output_directory is None else output_directory / "canonical_matched_year_changes.png")
+    axes[0, 0].set_yticks(positions, labels, fontsize=9)
+    axes[0, 0].invert_yaxis()
+    fig.suptitle("Exact parameter matches: performance change", fontsize=15)
+    _finish(fig, output)
+
+
+def plot_matched_parameter_groups(
+    matched: pd.DataFrame,
+    comparisons: pd.DataFrame,
+    objective_columns: Sequence[str],
+    *,
+    colors: Mapping[int, Any] | None = None,
+    output: Path | None = None,
+) -> None:
+    """Plot one objective-space panel per exact biological parameter group."""
 
     if "Parameter Match Group" not in matched or matched.empty:
         return
+    cost, bottom_ph = objective_columns
+    if colors is None:
+        years = sorted(matched["dstart_year"].dropna().astype(int).unique())
+        colors = dict(zip(years, plt.cm.tab10(np.linspace(0, 1, max(1, len(years))))))
     groups = list(matched.groupby("Parameter Match Group", sort=True))
     columns = 2
     rows = int(np.ceil(len(groups) / columns))
     fig, axes = plt.subplots(rows, columns, figsize=(16, 5 * rows), squeeze=False)
     offsets = [(7, 8), (7, -15), (-7, 8), (-7, -15)]
     for panel, (axis, (group_id, members)) in enumerate(zip(axes.ravel(), groups), start=1):
-        group_pairs = comparisons.loc[comparisons["Parameter Match Group"].eq(group_id)]
+        group_pairs = (
+            comparisons if comparisons.empty
+            else comparisons.loc[comparisons["Parameter Match Group"].eq(group_id)]
+        )
         for _, pair in group_pairs.iterrows():
             axis.annotate("", xy=(pair[f"Later {cost}"], pair[f"Later {bottom_ph}"]),
                           xytext=(pair[f"Earlier {cost}"], pair[f"Earlier {bottom_ph}"]),
@@ -373,13 +707,14 @@ def plot_model_year_context(
                           xytext=offset, textcoords="offset points", fontsize=9,
                           ha="left" if offset[0] > 0 else "right",
                           bbox={"boxstyle": "round,pad=0.2", "fc": "white", "alpha": 0.75, "ec": "none"})
-        axis.set(xlabel=cost, ylabel=bottom_ph, title=f"Match group {panel}")
+        axis.set(xlabel=figure_label(cost), ylabel=figure_label(bottom_ph),
+                 title=f"Match group {panel}")
         axis.margins(0.22)
         axis.grid(alpha=0.25)
     for axis in axes.ravel()[len(groups):]:
         axis.set_visible(False)
-    fig.suptitle("Matched runs grouped by identical biological parameters", fontsize=15)
-    _finish(fig, None if output_directory is None else output_directory / "canonical_matched_parameter_groups.png")
+    fig.suptitle("Matched runs grouped by identical biological parameters", fontsize=15, y=0.998)
+    _finish(fig, output)
 
 
 def plot_parameter_evidence(
@@ -406,7 +741,7 @@ def plot_parameter_evidence(
                     label=f"Pareto + near-Pareto (n={len(good)})")
             ax.set(xlabel=parameter, ylabel="Empirical density")
             ax.legend(fontsize=8)
-        fig.suptitle("Parameter values represented among promising canonical runs", fontsize=14)
+        fig.suptitle("Parameter values represented among promising runs", fontsize=14)
         _finish(fig, None if output_directory is None else output_directory / "canonical_promising_numeric_distributions.png")
 
     if not categorical_screening.empty:
@@ -438,7 +773,7 @@ def plot_parameter_evidence(
             ax.plot(x, row, color="seagreen", alpha=0.8, linewidth=1.8)
         ax.set_xticks(x, parallel_parameters, rotation=30, ha="right")
         ax.set(ylabel="Position within tested range", ylim=(-0.02, 1.02),
-               title="Promising canonical parameter-space pattern (green)")
+               title="Promising parameter-space pattern (green)")
         ax.grid(axis="y", alpha=0.3, linestyle="--")
         _finish(fig, None if output_directory is None else output_directory / "canonical_promising_parallel_coordinates.png")
 
@@ -520,7 +855,7 @@ def plot_nonlinear_importance(
         ax.barh(data["Parameter"], data["Mean_Importance"], xerr=data["SD_Importance"],
                 color="tab:blue", alpha=0.8)
         ax.axvline(0, color="black", linewidth=0.8)
-        ax.set(xlabel="Held-out MAE increase when permuted", title=f"Validated importance: {objective}")
+        ax.set(xlabel="Held-out MAE increase when permuted", title=f"Validated importance: {figure_label(objective)}")
         ax.grid(axis="x", alpha=0.3, linestyle="--")
         slug = objective.lower().replace(" ", "_")
         _finish(fig, None if output_directory is None else output_directory / f"canonical_validated_importance_{slug}.png")
@@ -545,13 +880,13 @@ def component_heatmaps(
     selected = matrix.head(maximum_runs)
     if not selected.empty:
         fig, ax = plt.subplots(figsize=(15, max(7, 0.28 * len(selected))))
-        _heatmap(ax, selected, title=f"Canonical component contributions: first {len(selected)} ranked runs",
-                 colorbar_label="Weighted canonical contribution", cmap="magma")
+        _heatmap(ax, selected, title=f"Component contributions: first {len(selected)} ranked runs",
+                 colorbar_label="Weighted contribution", cmap="magma")
         _finish(fig, None if output_directory is None else output_directory / "canonical_component_heatmap_ranked.png")
     if len(matrix) > len(selected):
         fig, ax = plt.subplots(figsize=(15, max(10, 0.18 * len(matrix))))
-        _heatmap(ax, matrix, title="Canonical component contributions: all valid runs",
-                 colorbar_label="Weighted canonical contribution", cmap="magma")
+        _heatmap(ax, matrix, title="Component contributions: all valid runs",
+                 colorbar_label="Weighted contribution", cmap="magma")
         ax.tick_params(axis="y", labelsize=5)
         _finish(fig, None if output_directory is None else output_directory / "canonical_component_heatmap_all_runs.png", dpi=250)
     return matrix, selected
@@ -692,7 +1027,9 @@ def linked_run_trajectories(
         label = f"Group {position}: " + " → ".join(members["Run Name"].astype(str))
         for axis, objective in zip(axes, (cost, bottom_ph)):
             axis.plot(members["dstart_year"], members[objective], marker="o", label=label)
-            axis.set(xlabel="Model year", ylabel=objective, title=f"Linked-run trajectory: {objective}")
+            display_objective = figure_label(objective)
+            axis.set(xlabel="Model year", ylabel=display_objective,
+                     title=f"Linked-run trajectory: {display_objective}")
             axis.grid(alpha=0.25)
     axes[0].legend(fontsize=7)
     _finish(fig, None if output_directory is None else output_directory / "canonical_linked_objective_trajectories.png")
@@ -708,7 +1045,7 @@ def linked_run_trajectories(
         matrix.index = [f"{int(year)} | {run}" for year, run in matrix.index]
         fig, ax = plt.subplots(figsize=(15, max(6, 0.35 * len(matrix))))
         _heatmap(ax, matrix, title="Linked-run component contributions by year",
-                 colorbar_label="Weighted canonical contribution", cmap="magma")
+                 colorbar_label="Weighted contribution", cmap="magma")
         _finish(fig, None if output_directory is None else output_directory / "canonical_linked_component_trajectories.png")
     return matrix
 
@@ -810,8 +1147,8 @@ def pareto_front_evolution(
     for axis in axes[len(checkpoint_indices):]:
         axis.set_visible(False)
     axes[0].legend(fontsize=8)
-    figure.supxlabel(f"{objective_columns[0]} (lower is better)")
-    figure.supylabel(f"{objective_columns[1]} (lower is better)")
+    figure.supxlabel(f"{figure_label(objective_columns[0])} (lower is better)")
+    figure.supylabel(f"{figure_label(objective_columns[1])} (lower is better)")
     figure.suptitle("Cumulative Pareto and near-Pareto front evolution")
     _finish(figure, output)
     return pd.DataFrame(records)
@@ -850,9 +1187,9 @@ def optimization_progress(
     ]
     fig, axes = plt.subplots(1, 2, figsize=(13, 4))
     axes[0].bar(states.index, states.values, color="steelblue")
-    axes[0].set(ylabel="Trials", title="Canonical study trial states")
+    axes[0].set(ylabel="Trials", title="Study trial states")
     axes[1].bar(
-        origins.index.astype(str), origins.values,
+        [figure_label(origin) for origin in origins.index], origins.values,
         color=[OPTIMIZER_FAMILY_COLORS.get(str(origin), "#999999") for origin in origins.index],
     )
     axes[1].set(ylabel="Trials", title="Historical versus generated trials")
@@ -882,22 +1219,24 @@ def optimization_progress(
         })
     progress = pd.DataFrame(records)
     fig, axes = plt.subplots(1, 2, figsize=(15, 5))
-    axes[0].plot(progress["Trial Number"], progress[f"Best {objective_columns[0]}"], label=objective_columns[0])
-    axes[0].plot(progress["Trial Number"], progress[f"Best {objective_columns[1]}"], label=objective_columns[1])
+    axes[0].plot(progress["Trial Number"], progress[f"Best {objective_columns[0]}"],
+                 label=figure_label(objective_columns[0]))
+    axes[0].plot(progress["Trial Number"], progress[f"Best {objective_columns[1]}"],
+                 label=figure_label(objective_columns[1]))
     axes[0].set(xlabel="Completed trial number", ylabel="Best attained value", title="Objective progress")
     axes[0].legend(fontsize=8)
     axes[0].grid(alpha=0.25)
     axes[1].plot(progress["Trial Number"], progress["Pareto Hypervolume"], color="seagreen")
     axes[1].set(xlabel="Completed trial number", ylabel="Dominated hypervolume", title="Pareto-front progress")
     axes[1].grid(alpha=0.25)
-    active_family = "Canonical nitrate-guarded TPE"
+    active_family = "Canonical CBN TPE"
     active = progress["Evidence Origin"].eq(active_family)
     if active.any():
         first_active = int(progress.loc[active, "Trial Number"].min())
         for axis in axes:
             axis.axvline(first_active, color=OPTIMIZER_FAMILY_COLORS[active_family],
                          linestyle="--", linewidth=1.4, alpha=0.85)
-        axes[0].text(first_active, axes[0].get_ylim()[1], " first CB3N",
+        axes[0].text(first_active, axes[0].get_ylim()[1], " first CBN",
                      color=OPTIMIZER_FAMILY_COLORS[active_family],
                      fontsize=8, va="top", ha="left")
     _finish(fig, None if output_directory is None else output_directory / "canonical_optimization_progress.png")

@@ -1,0 +1,25 @@
+version = 1
+study_profile = "cbn"
+
+[[trials]]
+key = "bgamma3_control_015"
+purpose = "Controlled bgamma3 comparison against O66X_BD716_W01; only bgamma3 changes from 0.10 to 0.15."
+source_run = "O66X_BD716_W01"
+
+[trials.parameter_overrides]
+bgamma3 = 0.15
+
+[trials.fixed_parameter_overrides]
+bUmax_nspc1 = 0.0043941115984443
+
+[[trials]]
+key = "bdenit_boundary_10"
+purpose = "Test the expanded bdenit upper boundary on the successful O66X_BD716_W01 active-parameter background."
+source_run = "O66X_BD716_W01"
+
+[trials.parameter_overrides]
+bgamma3 = 0.10
+bdenit = 10.0
+
+[trials.fixed_parameter_overrides]
+bUmax_nspc1 = 0.0044

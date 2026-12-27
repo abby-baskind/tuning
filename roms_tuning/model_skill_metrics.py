@@ -347,13 +347,17 @@ def _target_panel(ax: plt.Axes, data: pd.DataFrame, title: str) -> None:
     ax.grid(alpha=0.2)
 
 
-def plot_target_diagram(metrics: pd.DataFrame, period: str, output: Path, grouped: bool = True) -> None:
+def _run_title(title: str, run_name: str) -> str:
+    return f"{run_name} — {title}" if run_name else title
+
+
+def plot_target_diagram(metrics: pd.DataFrame, period: str, output: Path, grouped: bool = True, *, run_name: str = "") -> None:
     data = metrics.loc[metrics["period"].eq(period)]
     groups = (("NBFSMN", ["NBFSMN"]), ("PLT", ["PLT", "PLT Secchi"]), ("CHRP", ["CHRP"])) if grouped else ((period, list(data["source"].unique())),)
     fig, axes = plt.subplots(1, len(groups), figsize=(6 * len(groups), 5.5), squeeze=False)
     for ax, (title, sources) in zip(axes.ravel(), groups):
         _target_panel(ax, data[data["source"].isin(sources)], title)
-    fig.suptitle(f"{period}: Jolliff-style target diagram", fontsize=15)
+    fig.suptitle(_run_title(f"{period}: Jolliff-style target diagram", run_name), fontsize=15)
     fig.tight_layout()
     fig.savefig(output, dpi=220, bbox_inches="tight")
     plt.close(fig)
@@ -457,7 +461,7 @@ def _depth_legend(ax: plt.Axes) -> None:
     ax.legend(handles=handles, loc="upper left", fontsize=8, frameon=True, title="Point hierarchy", title_fontsize=8)
 
 
-def plot_authoritative_target(metrics: pd.DataFrame, period: str, output: Path) -> None:
+def plot_authoritative_target(metrics: pd.DataFrame, period: str, output: Path, *, run_name: str = "") -> None:
     groups = _authoritative_groups(metrics, period)
     display_period = re.sub(r"\s+pooled$", "", period)
     fig = plt.figure(figsize=(18, 8.5))
@@ -491,7 +495,7 @@ def plot_authoritative_target(metrics: pd.DataFrame, period: str, output: Path) 
            xlabel="Signed centered RMSE*", ylabel="B*")
     ax.grid(alpha=.2); _depth_legend(ax)
     _add_authoritative_table(table_ax, groups, show_title=False, show_note=False)
-    fig.suptitle(f"{display_period} Target Diagram", fontsize=16, y=.98)
+    fig.suptitle(_run_title(f"{display_period} Target Diagram", run_name), fontsize=16, y=.98)
     fig.subplots_adjust(top=.90, bottom=.08, left=.05, right=.98, wspace=.16)
     fig.savefig(output, dpi=230, bbox_inches="tight"); plt.close(fig)
 
@@ -531,13 +535,13 @@ TAYLOR_GUIDE = (
 )
 
 
-def plot_taylor_diagram(metrics: pd.DataFrame, period: str, output: Path, grouped: bool = True) -> None:
+def plot_taylor_diagram(metrics: pd.DataFrame, period: str, output: Path, grouped: bool = True, *, run_name: str = "") -> None:
     data = metrics.loc[metrics["period"].eq(period)]
     groups = (("NBFSMN", ["NBFSMN"]), ("PLT", ["PLT", "PLT Secchi"]), ("CHRP", ["CHRP"])) if grouped else ((period, list(data["source"].unique())),)
     fig, axes = plt.subplots(1, len(groups), figsize=(6 * len(groups), 5.7), subplot_kw={"projection": "polar"}, squeeze=False)
     for ax, (title, sources) in zip(axes.ravel(), groups):
         _taylor_panel(ax, data[data["source"].isin(sources)], title)
-    fig.suptitle(f"{period}: normalized Taylor diagram", fontsize=15, y=.98)
+    fig.suptitle(_run_title(f"{period}: normalized Taylor diagram", run_name), fontsize=15, y=.98)
     fig.text(
         .5, .89, TAYLOR_GUIDE, ha="center", va="center", fontsize=8.5,
         bbox={"boxstyle": "round,pad=0.45", "facecolor": "#F4F6F7", "edgecolor": "0.7"},
@@ -547,7 +551,7 @@ def plot_taylor_diagram(metrics: pd.DataFrame, period: str, output: Path, groupe
     plt.close(fig)
 
 
-def plot_authoritative_taylor(metrics: pd.DataFrame, period: str, output: Path) -> None:
+def plot_authoritative_taylor(metrics: pd.DataFrame, period: str, output: Path, *, run_name: str = "") -> None:
     groups = _authoritative_groups(metrics, period)
     finite_rows = [g["primary"] for g in groups]
     finite_rows.extend(row for g in groups for _, row in g["satellites"].iterrows())
@@ -596,7 +600,7 @@ def plot_authoritative_taylor(metrics: pd.DataFrame, period: str, output: Path) 
     ax.set_thetamin(0); ax.set_thetamax(180); ax.set_ylim(0, max_std)
     ax.set_xlabel("Correlation: −1 at left, +1 at right", labelpad=15)
     ax.grid(alpha=.25); _depth_legend(ax); _add_authoritative_table(table_ax, groups, show_title=False)
-    fig.suptitle(f"{period}: authoritative normalized Taylor diagram", fontsize=16, y=.98)
+    fig.suptitle(_run_title(f"{period}: authoritative normalized Taylor diagram", run_name), fontsize=16, y=.98)
     fig.text(
         .5, .91, TAYLOR_GUIDE, ha="center", va="center", fontsize=8.5,
         bbox={"boxstyle": "round,pad=0.45", "facecolor": "#F4F6F7", "edgecolor": "0.7"},
@@ -605,7 +609,7 @@ def plot_authoritative_taylor(metrics: pd.DataFrame, period: str, output: Path) 
     fig.savefig(output, dpi=230, bbox_inches="tight"); plt.close(fig)
 
 
-def _annual_diagram(metrics: pd.DataFrame, output: Path, kind: str) -> None:
+def _annual_diagram(metrics: pd.DataFrame, output: Path, kind: str, *, run_name: str = "") -> None:
     annual = metrics[(metrics["period_type"] == "annual") & (metrics["depth"] != "Total")]
     periods = annual["period"].drop_duplicates().tolist()
     subplot_kw = {"projection": "polar"} if kind == "taylor" else {}
@@ -613,7 +617,7 @@ def _annual_diagram(metrics: pd.DataFrame, output: Path, kind: str) -> None:
     for ax, period in zip(axes.ravel(), periods):
         subset = annual[annual["period"].eq(period)]
         (_taylor_panel if kind == "taylor" else _target_panel)(ax, subset, period)
-    fig.suptitle(f"Annual {'Taylor' if kind == 'taylor' else 'target'} diagrams", fontsize=15, y=.98)
+    fig.suptitle(_run_title(f"Annual {'Taylor' if kind == 'taylor' else 'target'} diagrams", run_name), fontsize=15, y=.98)
     if kind == "taylor":
         fig.text(
             .5, .89, TAYLOR_GUIDE, ha="center", va="center", fontsize=8.5,
@@ -671,7 +675,7 @@ def _plot_model_line(ax: plt.Axes, dates: np.ndarray, values: np.ndarray, spec: 
                 color="#0072B2", alpha=.85, label=label if index == 0 else None)
 
 
-def _plot_station_grid(datasets: Mapping[int, xr.Dataset], spec: VariableSpec, depth: str, output: Path, residual: bool) -> None:
+def _plot_station_grid(datasets: Mapping[int, xr.Dataset], spec: VariableSpec, depth: str, output: Path, residual: bool, *, run_name: str = "") -> None:
     first = next(ds for ds in datasets.values() if spec.observation in ds)
     labels = _station_labels(first, spec.station_dimension)
     count = len(labels); ncols = min(4, count); nrows = math.ceil(count / ncols)
@@ -709,13 +713,13 @@ def _plot_station_grid(datasets: Mapping[int, xr.Dataset], spec: VariableSpec, d
                 break
     ylabel = f"Model − observation ({spec.units})" if residual else spec.units
     fig.supylabel(ylabel)
-    fig.suptitle(f"{spec.source} {spec.label} — {depth}" + (" residuals" if residual else ""), fontsize=14)
+    fig.suptitle(_run_title(f"{spec.source} {spec.label} — {depth}" + (" residuals" if residual else ""), run_name), fontsize=14)
     fig.tight_layout()
     fig.savefig(output, dpi=200, bbox_inches="tight")
     plt.close(fig)
 
 
-def _plot_nonstation_series(datasets: Mapping[int, xr.Dataset], spec: VariableSpec, output: Path, residual: bool) -> None:
+def _plot_nonstation_series(datasets: Mapping[int, xr.Dataset], spec: VariableSpec, output: Path, residual: bool, *, run_name: str = "") -> None:
     depths = ("Surface", "Bottom") if spec.depth_resolved else ("Not applicable",)
     fig, axes = plt.subplots(len(depths), 1, figsize=(11, 3.2 * len(depths)), squeeze=False)
     for ax, depth in zip(axes.ravel(), depths):
@@ -741,13 +745,13 @@ def _plot_nonstation_series(datasets: Mapping[int, xr.Dataset], spec: VariableSp
         ax.grid(alpha=.2)
         if not residual and legend_assigned:
             ax.legend(fontsize=8)
-    fig.suptitle(f"{spec.source} {spec.label}" + (" residuals" if residual else ""), fontsize=14)
+    fig.suptitle(_run_title(f"{spec.source} {spec.label}" + (" residuals" if residual else ""), run_name), fontsize=14)
     fig.tight_layout()
     fig.savefig(output, dpi=200, bbox_inches="tight")
     plt.close(fig)
 
 
-def plot_time_series(datasets: Mapping[int, xr.Dataset], specs: Sequence[VariableSpec], directory: Path) -> None:
+def plot_time_series(datasets: Mapping[int, xr.Dataset], specs: Sequence[VariableSpec], directory: Path, *, run_name: str = "") -> None:
     for spec in specs:
         if spec.time is None or not any(spec.observation in ds for ds in datasets.values()):
             continue
@@ -761,21 +765,21 @@ def plot_time_series(datasets: Mapping[int, xr.Dataset], specs: Sequence[Variabl
                 if sum(len(extract_pairs(ds, spec, depth)[0]) for ds in datasets.values()) == 0:
                     continue
                 stem = f"{spec.key}_{depth.lower().replace(' ', '_')}"
-                _plot_station_grid(datasets, spec, depth, source_dir / f"{stem}.png", False)
-                _plot_station_grid(datasets, spec, depth, residual_dir / f"{stem}_residuals.png", True)
+                _plot_station_grid(datasets, spec, depth, source_dir / f"{stem}.png", False, run_name=run_name)
+                _plot_station_grid(datasets, spec, depth, residual_dir / f"{stem}_residuals.png", True, run_name=run_name)
         else:
-            _plot_nonstation_series(datasets, spec, source_dir / f"{spec.key}.png", False)
-            _plot_nonstation_series(datasets, spec, residual_dir / f"{spec.key}_residuals.png", True)
+            _plot_nonstation_series(datasets, spec, source_dir / f"{spec.key}.png", False, run_name=run_name)
+            _plot_nonstation_series(datasets, spec, residual_dir / f"{spec.key}_residuals.png", True, run_name=run_name)
 
 
-def plot_cost_components(costs: pd.DataFrame, period: str, output: Path) -> None:
+def plot_cost_components(costs: pd.DataFrame, period: str, output: Path, *, run_name: str = "") -> None:
     data = costs[(costs["period"].eq(period)) & costs["included"]].copy()
     data = data.sort_values("weighted_contribution")
     fig, ax = plt.subplots(figsize=(9, max(5, .35 * len(data))))
     labels = [f"{s}: {v} {d}" for s, v, d in zip(data.source, data.variable, data.depth)]
     ax.barh(labels, data["weighted_contribution"], color=[SOURCE_COLORS.get(s, "#777777") for s in data.source])
     ax.set_xlabel("Weighted Ward cost contribution")
-    ax.set_title(f"{period}: component contributions")
+    ax.set_title(_run_title(f"{period}: component contributions", run_name))
     ax.grid(axis="x", alpha=.2)
     fig.tight_layout(); fig.savefig(output, dpi=220, bbox_inches="tight"); plt.close(fig)
 
@@ -843,18 +847,18 @@ def run_analysis(
         taylor_png = figures / "taylor" / "taylor_diagram_pooled.png"
         # Unified authoritative figures use one dominant point per data type;
         # source-panel versions are retained as secondary diagnostics.
-        plot_authoritative_target(metrics, pooled, target_png)
-        plot_authoritative_taylor(metrics, pooled, taylor_png)
-        plot_authoritative_target(metrics, pooled, figures / "target" / "target_diagram_pooled.pdf")
-        plot_authoritative_taylor(metrics, pooled, figures / "taylor" / "taylor_diagram_pooled.pdf")
-        plot_target_diagram(metrics, pooled, figures / "target" / "target_diagram_by_source.png", grouped=True)
-        plot_taylor_diagram(metrics, pooled, figures / "taylor" / "taylor_diagram_by_source.png", grouped=True)
+        plot_authoritative_target(metrics, pooled, target_png, run_name=run_name)
+        plot_authoritative_taylor(metrics, pooled, taylor_png, run_name=run_name)
+        plot_authoritative_target(metrics, pooled, figures / "target" / "target_diagram_pooled.pdf", run_name=run_name)
+        plot_authoritative_taylor(metrics, pooled, figures / "taylor" / "taylor_diagram_pooled.pdf", run_name=run_name)
+        plot_target_diagram(metrics, pooled, figures / "target" / "target_diagram_by_source.png", grouped=True, run_name=run_name)
+        plot_taylor_diagram(metrics, pooled, figures / "taylor" / "taylor_diagram_by_source.png", grouped=True, run_name=run_name)
         if make_annual_diagrams:
-            _annual_diagram(metrics, figures / "target" / "target_diagram_annual.png", "target")
-            _annual_diagram(metrics, figures / "taylor" / "taylor_diagram_annual.png", "taylor")
-        plot_cost_components(costs, pooled, figures / "cost" / "ward_cost_components.png")
+            _annual_diagram(metrics, figures / "target" / "target_diagram_annual.png", "target", run_name=run_name)
+            _annual_diagram(metrics, figures / "taylor" / "taylor_diagram_annual.png", "taylor", run_name=run_name)
+        plot_cost_components(costs, pooled, figures / "cost" / "ward_cost_components.png", run_name=run_name)
         if make_time_series:
-            plot_time_series(datasets, specs, figures / "time_series")
+            plot_time_series(datasets, specs, figures / "time_series", run_name=run_name)
 
         manifest = {
             "run_name": run_name, "years": years, "period": pooled,

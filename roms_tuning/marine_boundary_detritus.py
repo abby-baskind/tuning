@@ -49,6 +49,7 @@ def observation_support_by_boundary(
     *,
     scale_km: float = DEFAULT_PROXIMITY_SCALE_KM,
     max_distance_km: float = DEFAULT_MAX_DISTANCE_KM,
+    source_boundary_map: dict[str, tuple[str, ...]] | None = None,
 ) -> pd.DataFrame:
     """Summarize how directly quality-controlled PON samples support each edge."""
 
@@ -58,11 +59,13 @@ def observation_support_by_boundary(
         scale_km=scale_km,
         max_distance_km=max_distance_km,
     )
+    weighted = _route_observation_weights(weighted, source_boundary_map)
     quality = weighted.loc[weighted["pon_mmol_m3"].notna()].copy()
     rows = []
     for side in OPEN_BOUNDARIES:
         distance = quality[f"distance_{side}_km"]
-        nearest = float(distance.min())
+        eligible = quality[f"weight_{side}"] > 0
+        nearest = float(distance.loc[eligible].min()) if eligible.any() else float("inf")
         if nearest <= 50.0:
             interpretation = "direct (nearest sample within 50 km)"
         elif nearest <= 100.0:
@@ -73,13 +76,33 @@ def observation_support_by_boundary(
             {
                 "boundary": side,
                 "nearest_sample_km": nearest,
-                "pon_samples_within_50_km": int((distance <= 50.0).sum()),
-                "pon_samples_within_100_km": int((distance <= 100.0).sum()),
-                "pon_samples_with_positive_weight": int((distance <= max_distance_km).sum()),
+                "pon_samples_within_50_km": int((eligible & (distance <= 50.0)).sum()),
+                "pon_samples_within_100_km": int((eligible & (distance <= 100.0)).sum()),
+                "pon_samples_with_positive_weight": int(eligible.sum()),
                 "support_interpretation": interpretation,
             }
         )
     return pd.DataFrame(rows)
+
+
+def _route_observation_weights(
+    weighted: pd.DataFrame,
+    source_boundary_map: dict[str, tuple[str, ...]] | None,
+) -> pd.DataFrame:
+    """Zero boundary weights for sources not assigned to those boundaries."""
+
+    if source_boundary_map is None:
+        return weighted
+    routed = weighted.copy()
+    for source, allowed_boundaries in source_boundary_map.items():
+        unknown = set(allowed_boundaries).difference(OPEN_BOUNDARIES)
+        if unknown:
+            raise ValueError(f"Unknown boundaries for {source}: {sorted(unknown)}")
+        source_rows = routed["source"].eq(source)
+        for side in OPEN_BOUNDARIES:
+            if side not in allowed_boundaries:
+                routed.loc[source_rows, f"weight_{side}"] = 0.0
+    return routed
 
 
 def _model_particulate_climatology(
@@ -116,6 +139,7 @@ def build_candidate_detritus_climatology(
     scale_km: float = DEFAULT_PROXIMITY_SCALE_KM,
     max_distance_km: float = DEFAULT_MAX_DISTANCE_KM,
     floor: float = CURRENT_DETRITUS_FLOOR_MMOL_N_M3,
+    source_boundary_map: dict[str, tuple[str, ...]] | None = None,
 ) -> pd.DataFrame:
     """Build monthly physical-depth candidates for west, east, and south.
 
@@ -131,6 +155,7 @@ def build_candidate_detritus_climatology(
         scale_km=scale_km,
         max_distance_km=max_distance_km,
     )
+    weighted = _route_observation_weights(weighted, source_boundary_map)
     rows = []
     for side in OPEN_BOUNDARIES:
         observed = weighted_monthly_depth_climatology(

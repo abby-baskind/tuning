@@ -382,6 +382,35 @@ class CandidateParameterUtilityTests(unittest.TestCase):
 
 
   @unittest.skipUnless(importlib.util.find_spec("optuna"), "Optuna not installed")
+  def test_compatible_only_category_import_retains_other_history(self):
+    import optuna
+
+    study = optuna.create_study(directions=["minimize", "minimize"])
+    imported = cpu.import_historical_multiobjective_trials(
+        study,
+        pd.DataFrame({
+            "Run Name": ["compatible", "historical_other"],
+            "x": [1.0, 2.0],
+            "choice": [0.1, 0.2],
+            "Cost": [2.0, 1.0],
+            "Bottom pH Objective": [0.8, 0.7],
+        }),
+        numeric_bounds={"x": (0.0, 3.0)},
+        categorical_choices={"choice": (0.1, 0.15)},
+        objective_version="test",
+        categorical_import_policy="compatible_only",
+    )
+
+    self.assertEqual(imported["Import Status"].tolist(), ["added", "added"])
+    self.assertEqual(study.trials[0].params["choice"], 0.1)
+    self.assertNotIn("choice", study.trials[1].params)
+    self.assertEqual(
+        study.trials[1].user_attrs["Historical Incompatible Categories"],
+        {"choice": 0.2},
+    )
+
+
+  @unittest.skipUnless(importlib.util.find_spec("optuna"), "Optuna not installed")
   def test_historical_import_persists_constraint_values_for_tpe(self):
     import optuna
 
@@ -600,6 +629,38 @@ class CandidateParameterUtilityTests(unittest.TestCase):
 
     self.assertEqual(candidates.at[0, "x"], 0.25)
     self.assertEqual(study.trials[0].user_attrs["Origin"], "Targeted NO3 repair")
+
+  @unittest.skipUnless(importlib.util.find_spec("optuna"), "Optuna not installed")
+  def test_zero_padded_names_are_independent_of_optuna_trial_numbers(self):
+    import optuna
+
+    study = optuna.create_study(directions=["minimize", "minimize"])
+    study.add_trial(optuna.trial.create_trial(values=[1.0, 1.0]))
+    candidates = cpu.ask_candidate_trials(
+        study,
+        numeric_bounds={"x": (0.0, 1.0)},
+        categorical_choices={},
+        count=2,
+        run_name_prefix="CBN_",
+        run_number_width=3,
+        objective_version="test",
+    )
+    self.assertEqual(candidates["Run Name"].tolist(), ["CBN_001", "CBN_002"])
+
+  def test_candidate_input_files_are_idempotent_but_immutable(self):
+    with tempfile.TemporaryDirectory() as directory:
+      first = cpu.write_candidate_input_files(
+          {"CBN_001": "optics"}, {"CBN_001": "sediment"}, Path(directory)
+      )
+      second = cpu.write_candidate_input_files(
+          {"CBN_001": "optics"}, {"CBN_001": "sediment"}, Path(directory)
+      )
+      self.assertEqual(first.at[0, "Status"], "written")
+      self.assertEqual(second.at[0, "Status"], "already valid")
+      with self.assertRaisesRegex(FileExistsError, "differ"):
+        cpu.write_candidate_input_files(
+            {"CBN_001": "changed"}, {"CBN_001": "sediment"}, Path(directory)
+        )
 
 
   def test_readiness_respects_decision_for_confounded_parameters(self):

@@ -21,6 +21,7 @@ from roms_tuning.canonical_mo_bio import (
     canonical_objective_exclusions,
     canonical_search_space,
     canonical_study_profile,
+    enqueue_opening_trials,
     inherit_hypervolume_reference,
     optimizer_family,
     parse_tracer_advection,
@@ -261,17 +262,17 @@ class CanonicalMoBioTests(unittest.TestCase):
         paths = CanonicalOutputPaths(Path("/tmp/MO-BIO-CANONICAL"))
         self.assertEqual(
             paths.study_database,
-            Path("/tmp/MO-BIO-CANONICAL/optuna/model_calibration_bio_canonical_v3_no3.db"),
+            Path("/tmp/MO-BIO-CANONICAL/optuna/model_calibration_bio_canonical_cbn.db"),
         )
         self.assertNotIn("/MO-BIO/", str(paths.study_database))
         self.assertIn("canonical", OBJECTIVE_VERSION)
         self.assertEqual(
             paths.continuation_manifest_file(2006),
-            Path("/tmp/MO-BIO-CANONICAL/candidates/v3_no3/continuations/2006/continuation_manifest.csv"),
+            Path("/tmp/MO-BIO-CANONICAL/candidates/cbn/continuations/2006/continuation_manifest.csv"),
         )
         self.assertEqual(
             paths.archive_file,
-            Path("/tmp/MO-BIO-CANONICAL/cache/v3_no3/Model_Run_Summary_Bio_Canonical.csv"),
+            Path("/tmp/MO-BIO-CANONICAL/cache/cbn/Model_Run_Summary_Bio_Canonical.csv"),
         )
 
     def test_archived_profile_is_explicitly_nonwritable(self):
@@ -295,7 +296,7 @@ class CanonicalMoBioTests(unittest.TestCase):
 
     def test_v3_profile_preserves_search_space_and_changes_objective_inputs(self):
         profile = canonical_study_profile("v3_no3")
-        self.assertTrue(profile.writable)
+        self.assertFalse(profile.writable)
         self.assertEqual(profile.run_name_prefix, "CB3N_")
         self.assertEqual(profile.objective_version, OBJECTIVE_VERSION)
         self.assertEqual(
@@ -305,6 +306,52 @@ class CanonicalMoBioTests(unittest.TestCase):
         archived = canonical_study_profile("nit_archive")
         self.assertFalse(archived.writable)
         self.assertEqual(archived.run_name_prefix, "CB2E1_")
+
+    def test_cbn_profile_and_search_space_match_approved_setup(self):
+        profile = canonical_study_profile("cbn")
+        self.assertTrue(profile.writable)
+        self.assertEqual(profile.study_name, "model_calibration_bio_canonical_cbn")
+        self.assertEqual(profile.run_name_prefix, "CBN_")
+        priors, numeric, categorical = canonical_search_space(
+            profile.priors_file(Path("config"))
+        )
+        self.assertEqual(len(numeric), 16)
+        self.assertEqual(numeric["bdenit"], (3.0, 10.0))
+        self.assertEqual(categorical["bgamma3"], (0.1, 0.15))
+        fixed = priors.set_index("parameter")["fixed_value"]
+        self.assertAlmostEqual(float(fixed["wsp"]), 0.1)
+        self.assertAlmostEqual(float(fixed["Chl2cs1_m"]), 0.02)
+        self.assertAlmostEqual(float(fixed["Chl2cs2_m"]), 0.04)
+        self.assertAlmostEqual(float(fixed["bUmax_nspc1"]), 0.0044)
+
+    def test_cbn_opening_trials_are_idempotent(self):
+        try:
+            import optuna
+        except ModuleNotFoundError:
+            self.skipTest("Optuna not installed")
+        _, numeric, categorical = canonical_search_space(
+            Path("config/canonical_parameter_priors_cbn.csv")
+        )
+        source = {
+            "Run Name": "O66X_BD716_W01",
+            **{name: (low + high) / 2 for name, (low, high) in numeric.items()},
+            "bgamma3": 0.1,
+        }
+        source["bdenit"] = 7.16146577690652
+        study = optuna.create_study(directions=["minimize", "minimize"])
+        first = enqueue_opening_trials(
+            study, pd.DataFrame([source]),
+            numeric_bounds=numeric, categorical_choices=categorical,
+        )
+        second = enqueue_opening_trials(
+            study, pd.DataFrame([source]),
+            numeric_bounds=numeric, categorical_choices=categorical,
+        )
+        self.assertEqual(first["Status"].tolist(), ["enqueued", "enqueued"])
+        self.assertEqual(second["Status"].tolist(), ["already present", "already present"])
+        self.assertEqual(len(study.trials), 2)
+        self.assertEqual(study.trials[0].system_attrs["fixed_params"]["bgamma3"], 0.15)
+        self.assertEqual(study.trials[1].system_attrs["fixed_params"]["bdenit"], 10.0)
 
     def test_v3_component_weights_are_nitrate_prioritized(self):
         specs = {

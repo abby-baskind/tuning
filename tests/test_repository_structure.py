@@ -8,6 +8,7 @@ ACTIVE_NOTEBOOKS = (
     ROOT / "notebooks/tuning/CandidateParameterSetsBio_MultiObjectiveTPE.ipynb",
     ROOT / "notebooks/tuning/CandidateParameterSetsBio_Canonical.ipynb",
     ROOT / "notebooks/tuning/CandidateParameterSetsBio_Canonical_GP.ipynb",
+    ROOT / "notebooks/tuning/OPTUNA66BridgeChlorophyllExperiment.ipynb",
     ROOT / "notebooks/tuning/CandidateParameterSetsPhysical.ipynb",
     ROOT / "notebooks/evaluation/cost_function_v2.ipynb",
     ROOT / "notebooks/evaluation/OPTUNA_66_skill_analysis.ipynb",

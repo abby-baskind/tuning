@@ -418,6 +418,8 @@ def extract_daily_model_chlorophyll(
     run_files: Sequence[RunFile],
     site_to_station: Mapping[str, ModelStation],
     timezone: str,
+    *,
+    include_classes: bool = False,
 ) -> pd.DataFrame:
     """Calculate complete local-day means of total surface chlorophyll."""
 
@@ -434,7 +436,12 @@ def extract_daily_model_chlorophyll(
                 station=station_indices,
                 s_rho=-1,
             )
-            total = (selected["chlorophyll1"] + selected["chlorophyll2"]).load().values
+            selected = selected.transpose("ocean_time", "station").load()
+            total = (selected["chlorophyll1"] + selected["chlorophyll2"]).values
+            classes = (
+                {name: selected[name].values for name in ("chlorophyll1", "chlorophyll2")}
+                if include_classes else {}
+            )
             times = _utc_time_index(dataset)
         for position, site in enumerate(site_names):
             pieces.append(
@@ -443,6 +450,7 @@ def extract_daily_model_chlorophyll(
                         "time_utc": times,
                         "site": site,
                         "model_value": total[:, position],
+                        **{name: values[:, position] for name, values in classes.items()},
                     }
                 )
             )
@@ -460,6 +468,7 @@ def extract_daily_model_chlorophyll(
             model_value=("model_value", "mean"),
             record_count=("model_value", "size"),
             finite_record_count=("finite", "sum"),
+            **{name: (name, "mean") for name in classes},
         )
     )
     daily["expected_record_count"] = daily["date"].map(
@@ -769,6 +778,8 @@ def match_nbc_observations(
     timezone: str,
     maximum_time_difference: pd.Timedelta,
     below_seabed_tolerance_m: float,
+    *,
+    include_chlorophyll_classes: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Match NBC samples in time and interpolate model profiles in depth."""
 
@@ -841,14 +852,16 @@ def match_nbc_observations(
                             }
                         )
                         continue
+                    selection = {"ocean_time": time_index, "station": station_index}
+                    class_profiles = {}
                     if comparison.model_variable == "total_chlorophyll":
-                        profile = (
-                            dataset["chlorophyll1"] + dataset["chlorophyll2"]
-                        ).isel(ocean_time=time_index, station=station_index).values
+                        class_profiles = {
+                            name: dataset[name].isel(**selection).values
+                            for name in ("chlorophyll1", "chlorophyll2")
+                        }
+                        profile = class_profiles["chlorophyll1"] + class_profiles["chlorophyll2"]
                     else:
-                        profile = dataset[comparison.model_variable].isel(
-                            ocean_time=time_index, station=station_index
-                        ).values
+                        profile = dataset[comparison.model_variable].isel(**selection).values
                     depth_match = interpolate_profile_to_observation_depth(
                         depths,
                         profile,
@@ -867,6 +880,12 @@ def match_nbc_observations(
                         **depth_match,
                     }
                     if depth_match["depth_included"]:
+                        if include_chlorophyll_classes:
+                            for name, class_profile in class_profiles.items():
+                                row[name] = interpolate_profile_to_observation_depth(
+                                    depths, class_profile, float(observation["observation_depth_m"]),
+                                    water_depth, below_seabed_tolerance_m,
+                                )["model_value"]
                         matched_rows.append(row)
                     else:
                         qc_rows.append({**row, "reason": depth_match["depth_exclusion_reason"]})

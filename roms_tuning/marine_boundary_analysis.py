@@ -144,10 +144,16 @@ def add_boundary_proximity(
     observations: pd.DataFrame,
     grid_path: str | Path,
     *,
+    weighting_method: str = "gaussian",
     scale_km: float = DEFAULT_PROXIMITY_SCALE_KM,
     max_distance_km: float = DEFAULT_MAX_DISTANCE_KM,
 ) -> pd.DataFrame:
-    """Add nearest wet-point distances and weights for all open rho edges."""
+    """Add boundary distances and Gaussian or unweighted influence weights."""
+
+    if weighting_method not in {"gaussian", "unweighted"}:
+        raise ValueError("weighting_method must be 'gaussian' or 'unweighted'")
+    if scale_km <= 0 or max_distance_km <= 0:
+        raise ValueError("scale_km and max_distance_km must be positive")
 
     result = observations.copy()
     valid = result["longitude"].notna() & result["latitude"].notna()
@@ -170,9 +176,12 @@ def add_boundary_proximity(
             distance = pd.Series(np.nan, index=result.index, dtype=float)
             distance.loc[valid] = 6371.0088 * angular_distance
             result[f"distance_{side}_km"] = distance
-            result[f"weight_{side}"] = proximity_weights(
-                distance, scale_km=scale_km, max_distance_km=max_distance_km
-            )
+            if weighting_method == "unweighted":
+                result[f"weight_{side}"] = valid.astype(float)
+            else:
+                result[f"weight_{side}"] = proximity_weights(
+                    distance, scale_km=scale_km, max_distance_km=max_distance_km
+                )
     return result
 
 
@@ -219,6 +228,220 @@ def weighted_monthly_depth_climatology(
             }
         )
     return pd.DataFrame(rows)
+
+
+def weighted_annual_depth_anomalies(
+    observations: pd.DataFrame,
+    variable: str,
+    weight_column: str,
+    depth_edges_m: np.ndarray = DEFAULT_DEPTH_EDGES_M,
+    *,
+    minimum_months: int = 3,
+) -> pd.DataFrame:
+    """Calculate season-adjusted annual anomalies by depth.
+
+    Replicates are collapsed first. Each year-month-depth mean is proximity
+    weighted, the seasonal reference is the equally weighted mean of annual
+    means for each month and depth, and each annual anomaly equally averages
+    its available months. ``minimum_months`` identifies years with sparse
+    seasonal coverage; those rows are retained with ``coverage_adequate=False``.
+    """
+    keys = [
+        "source", "cruise_id", "station_id", "datetime_utc", "longitude",
+        "latitude", "depth_m",
+    ]
+    required = {*keys, variable, weight_column}
+    missing = sorted(required.difference(observations.columns))
+    if missing:
+        raise KeyError(f"Missing columns for annual anomalies: {missing}")
+
+    work = add_depth_bins(collapse_sample_replicates(observations), depth_edges_m)
+    weights = (
+        observations.groupby(keys, dropna=False, observed=True)[weight_column]
+        .median()
+        .reset_index()
+    )
+    work = work.merge(weights, on=keys, how="left", validate="one_to_one")
+    work["year"] = work["datetime_utc"].dt.year
+    work["month"] = work["datetime_utc"].dt.month
+    work = work.dropna(subset=[variable, weight_column, "year", "month", "depth_bin"])
+    work = work.loc[work[weight_column] > 0].copy()
+
+    monthly_rows = []
+    for (year, month, depth_bin), group in work.groupby(
+        ["year", "month", "depth_bin"], observed=True
+    ):
+        values = group[variable].to_numpy(dtype=float)
+        sample_weights = group[weight_column].to_numpy(dtype=float)
+        weight_sum = sample_weights.sum()
+        monthly_rows.append(
+            {
+                "year": int(year),
+                "month": int(month),
+                "depth_bin": depth_bin,
+                "weighted_month_mean": float(np.sum(sample_weights * values) / weight_sum),
+                "sample_count": len(group),
+                "effective_sample_size": float(
+                    weight_sum**2 / np.sum(sample_weights**2)
+                ),
+            }
+        )
+    monthly = pd.DataFrame(monthly_rows)
+    if monthly.empty:
+        return pd.DataFrame(
+            columns=[
+                "year", "depth_bin", "annual_anomaly", "month_count",
+                "sample_count", "sum_monthly_effective_n", "source_count",
+                "coverage_adequate",
+            ]
+        )
+
+    seasonal_reference = (
+        monthly.groupby(["month", "depth_bin"], observed=True)["weighted_month_mean"]
+        .mean()
+        .rename("seasonal_reference")
+        .reset_index()
+    )
+    monthly = monthly.merge(
+        seasonal_reference, on=["month", "depth_bin"], how="left", validate="many_to_one"
+    )
+    monthly["monthly_anomaly"] = (
+        monthly["weighted_month_mean"] - monthly["seasonal_reference"]
+    )
+
+    annual_rows = []
+    for (year, depth_bin), group in monthly.groupby(
+        ["year", "depth_bin"], observed=True
+    ):
+        month_count = int(group["month"].nunique())
+        annual_rows.append(
+            {
+                "year": int(year),
+                "depth_bin": depth_bin,
+                "annual_anomaly": float(group["monthly_anomaly"].mean()),
+                "month_count": month_count,
+                "sample_count": int(group["sample_count"].sum()),
+                "sum_monthly_effective_n": float(group["effective_sample_size"].sum()),
+                "source_count": int(
+                    work.loc[
+                        (work["year"] == year) & (work["depth_bin"] == depth_bin),
+                        "source",
+                    ].nunique()
+                ),
+                "coverage_adequate": month_count >= minimum_months,
+            }
+        )
+    return pd.DataFrame(annual_rows)
+
+
+def weighted_annual_depth_anomalies(
+    observations: pd.DataFrame,
+    variable: str,
+    weight_column: str,
+    depth_edges_m: np.ndarray = DEFAULT_DEPTH_EDGES_M,
+    *,
+    minimum_months: int = 3,
+) -> pd.DataFrame:
+    """Calculate season-adjusted annual anomalies by depth.
+
+    Replicates are collapsed first. Each year-month-depth mean is proximity
+    weighted, the seasonal reference is the equally weighted mean of annual
+    means for each month and depth, and each annual anomaly equally averages
+    its available months. ``minimum_months`` identifies years with sparse
+    seasonal coverage; those rows are retained with ``coverage_adequate=False``.
+    """
+
+    keys = [
+        "source", "cruise_id", "station_id", "datetime_utc", "longitude",
+        "latitude", "depth_m",
+    ]
+    required = {*keys, variable, weight_column}
+    missing = sorted(required.difference(observations.columns))
+    if missing:
+        raise KeyError(f"Missing columns for annual anomalies: {missing}")
+
+    work = add_depth_bins(collapse_sample_replicates(observations), depth_edges_m)
+    weights = (
+        observations.groupby(keys, dropna=False, observed=True)[weight_column]
+        .median()
+        .reset_index()
+    )
+    work = work.merge(weights, on=keys, how="left", validate="one_to_one")
+    work["year"] = work["datetime_utc"].dt.year
+    work["month"] = work["datetime_utc"].dt.month
+    work = work.dropna(
+        subset=[variable, weight_column, "year", "month", "depth_bin"]
+    )
+    work = work.loc[work[weight_column] > 0].copy()
+
+    monthly_rows = []
+    for (year, month, depth_bin), group in work.groupby(
+        ["year", "month", "depth_bin"], observed=True
+    ):
+        values = group[variable].to_numpy(dtype=float)
+        sample_weights = group[weight_column].to_numpy(dtype=float)
+        weight_sum = sample_weights.sum()
+        monthly_rows.append(
+            {
+                "year": int(year),
+                "month": int(month),
+                "depth_bin": depth_bin,
+                "weighted_month_mean": float(np.sum(sample_weights * values) / weight_sum),
+                "sample_count": len(group),
+                "effective_sample_size": float(
+                    weight_sum**2 / np.sum(sample_weights**2)
+                ),
+                "source_count": int(group["source"].nunique()),
+            }
+        )
+    monthly = pd.DataFrame(monthly_rows)
+    if monthly.empty:
+        return pd.DataFrame(
+            columns=[
+                "year", "depth_bin", "annual_anomaly", "month_count",
+                "sample_count", "sum_monthly_effective_n", "source_count",
+                "coverage_adequate",
+            ]
+        )
+
+    seasonal_reference = (
+        monthly.groupby(["month", "depth_bin"], observed=True)["weighted_month_mean"]
+        .mean()
+        .rename("seasonal_reference")
+        .reset_index()
+    )
+    monthly = monthly.merge(
+        seasonal_reference, on=["month", "depth_bin"], how="left", validate="many_to_one"
+    )
+    monthly["monthly_anomaly"] = (
+        monthly["weighted_month_mean"] - monthly["seasonal_reference"]
+    )
+
+    annual_rows = []
+    for (year, depth_bin), group in monthly.groupby(
+        ["year", "depth_bin"], observed=True
+    ):
+        month_count = int(group["month"].nunique())
+        annual_rows.append(
+            {
+                "year": int(year),
+                "depth_bin": depth_bin,
+                "annual_anomaly": float(group["monthly_anomaly"].mean()),
+                "month_count": month_count,
+                "sample_count": int(group["sample_count"].sum()),
+                "sum_monthly_effective_n": float(
+                    group["effective_sample_size"].sum()
+                ),
+                "source_count": int(
+                    work.loc[
+                        (work["year"] == year) & (work["depth_bin"] == depth_bin),
+                        "source",
+                    ].nunique()
+                ),
+                "coverage_adequate": month_count >= minimum_months,
+            }
+        )
+    return pd.DataFrame(annual_rows)
 
 
 def depth_conditioned_correlations(
@@ -282,8 +505,13 @@ def model_boundary_depth_climatology(
     tracer: str,
     side: str,
     depth_edges_m: np.ndarray = DEFAULT_DEPTH_EDGES_M,
+    field_values: np.ndarray | None = None,
 ) -> pd.DataFrame:
-    """Area-weight a ROMS boundary tracer into monthly physical-depth bins."""
+    """Area-weight a ROMS boundary tracer into monthly physical-depth bins.
+
+    ``field_values`` may supply an in-memory field with the same shape and
+    time/layer ordering as the selected boundary variable.
+    """
 
     if side not in {"west", "east", "south"}:
         raise ValueError("side must be 'west', 'east', or 'south'")
@@ -298,6 +526,11 @@ def model_boundary_depth_climatology(
         if variable_name not in boundary:
             raise KeyError(f"{variable_name!r} is not present in {boundary_path}")
         variable = boundary[variable_name]
+        supplied_values = None if field_values is None else np.asarray(field_values, dtype=float)
+        if supplied_values is not None and supplied_values.shape != variable.shape:
+            raise ValueError(
+                f"field_values has shape {supplied_values.shape}; expected {variable.shape}"
+            )
         time_name = variable.dims[0]
         time = boundary[time_name]
         year_values = time.dt.year.values.astype(int)
@@ -334,7 +567,11 @@ def model_boundary_depth_climatology(
                 raise ValueError(
                     f"Expected one {nominal_year}-{month:02d} record in {boundary_path}, found {len(match)}"
                 )
-            values = variable.isel({time_name: int(match[0])}).values.astype(float)
+            values = (
+                variable.isel({time_name: int(match[0])}).values.astype(float)
+                if supplied_values is None
+                else supplied_values[int(match[0])]
+            )
             for lower, upper, label in zip(depth_edges_m[:-1], depth_edges_m[1:], labels):
                 overlap = np.maximum(
                     0.0,

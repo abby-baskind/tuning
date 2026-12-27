@@ -22,13 +22,15 @@ ACTIVE_PARAMETER_COLUMNS = (
     "wsd", "bnit", "bdenit",
 )
 ORIGIN_COLORS = {
-    "Dave": "#CC79A7",
-    "Canonical nitrogen": "#D55E00",
-    "Canonical": "#E69F00",
-    "GP": "#009E73",
-    "Earlier optimizer": "#0072B2",
-    "LHS": "#56B4E9",
-    "Historical/manual": "#999999",
+    "Chlorophyll bridge experiment": "#168A82",
+    "Tree Structured Parzen Estimator - NO3 weighted v.1.": "#2F5597",
+    "Dave's Runs": "#9E1B32", #
+    "Tree Structured Parzen Estimator - NO3 weighted v.2.": "#F28E2B",
+    "Tree Structured Parzen Estimator - pH and DO weighted": "#69C747", #
+    "Gaussian Process": "#8064B3", #
+    "Tree Structured Parzen Estimator": "#E75480", #
+    "LHS": "#C49A5A", #
+    "Manual": "#737373", #
 }
 RUN_MARKERS = ("o", "s", "^", "D", "P", "X", "v", "<", ">", "h")
 NBFSMN_MODEL_STATIONS = {
@@ -46,23 +48,21 @@ NBFSMN_MODEL_STATIONS = {
     "SR": "SR (mean)",
 }
 FOCUS_VARIABLES = (
-    "temperature", "salinity", "oxygen", "ph", "no3", "nh4",
+    "temperature", "salinity", "oxygen", "ph", "chlorophyll",
 )
 FOCUS_VARIABLE_LABELS = {
     "temperature": "Temperature",
     "salinity": "Salinity",
     "oxygen": "Dissolved oxygen",
     "ph": "pH",
-    "no3": r"$\mathrm{NO_3}$",
-    "nh4": r"$\mathrm{NH_4}$",
+    "chlorophyll": "Total chlorophyll",
 }
 FOCUS_VARIABLE_UNITS = {
     "temperature": r"$^\circ$C",
     "salinity": "PSU",
     "oxygen": r"mmol m$^{-3}$",
     "ph": "NBS scale",
-    "no3": r"mmol m$^{-3}$",
-    "nh4": r"mmol m$^{-3}$",
+    "chlorophyll": r"mg Chl m$^{-3}$",
 }
 
 
@@ -115,19 +115,27 @@ def origin_group(run_name: Any, origin: Any = None) -> str:
 
     run = str(run_name)
     source = "" if pd.isna(origin) else str(origin)
+    if run.startswith(("O66X_", "C6CHL_")):
+        return "Chlorophyll bridge experiment"
     if run.startswith("Dave"):
-        return "Dave"
+        return "Dave's Runs"
+    if (
+        run.startswith(("CB3N_", "CBN_"))
+        or "nitrate-guarded" in source.lower()
+        or source in {"CBN targeted opening trial", "Canonical CBN TPE"}
+    ):
+        return "Tree Structured Parzen Estimator - NO3 weighted v.2."
     if run.startswith("CB2E1_") or "nitrogen" in source.lower():
-        return "Canonical nitrogen"
+        return "Tree Structured Parzen Estimator - NO3 weighted v.1."
     if run.startswith(("OPTUNA_BIO_CANONICAL_", "OPTUNA_BIO_CANONICAL_V2_")):
-        return "Canonical"
+        return "Tree Structured Parzen Estimator - pH and DO weighted"
     if run.startswith("GPR_") or source == "GP":
-        return "GP"
+        return "Gaussian Process"
     if run.startswith("LHS") or source == "LHS":
         return "LHS"
     if run.startswith(("OPTUNA_", "OPTUNA_BIO_MO_")) or "TPE" in source:
-        return "Earlier optimizer"
-    return "Historical/manual"
+        return "Tree Structured Parzen Estimator"
+    return "Manual"
 
 
 def objective_table(tables: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
@@ -952,14 +960,16 @@ def _focus_station_layers(
     import xarray as xr
 
     required = {
-        "temp", "salt", "oxygen", "NO3", "NH4", "TIC", "alkalinity",
+        "temp", "salt", "oxygen", "chlorophyll1", "chlorophyll2",
+        "TIC", "alkalinity",
         "h", "Cs_r", "lat_rho", "lon_rho",
     }
     missing = required - set(dataset.variables)
     if missing:
         raise KeyError(f"Station file is missing focus variables: {sorted(missing)}")
     selected = dataset[
-        ["temp", "salt", "oxygen", "NO3", "NH4", "TIC", "alkalinity",
+        ["temp", "salt", "oxygen", "chlorophyll1", "chlorophyll2",
+         "TIC", "alkalinity",
          "h", "Cs_r", "lat_rho", "lon_rho"]
     ].isel(station=station_index, s_rho=[-1, 0]).load()
     selected = selected.assign_coords(s_rho=["Surface", "Bottom"]).rename(s_rho="Depth")
@@ -1053,8 +1063,10 @@ def load_focus_station_daily_model(
                 "salinity": np.asarray(layer["salt"].values, dtype=float),
                 "oxygen": np.asarray(layer["oxygen"].values, dtype=float),
                 "ph": np.asarray(layer["ph"].values, dtype=float),
-                "no3": np.asarray(layer["NO3"].values, dtype=float),
-                "nh4": np.asarray(layer["NH4"].values, dtype=float),
+                "chlorophyll": np.asarray(
+                    layer["chlorophyll1"].values + layer["chlorophyll2"].values,
+                    dtype=float,
+                ),
             }))
     half_hourly = pd.concat(pieces, ignore_index=True)
     half_hourly = half_hourly.drop_duplicates(["Depth", "time_utc"], keep="first")
@@ -1117,6 +1129,26 @@ def load_focus_station_observations(
     return pd.concat(pieces, ignore_index=True).sort_values(["Date", "Depth"])
 
 
+def load_focus_chlorophyll_observations(
+    path: Path,
+    years: Sequence[int],
+    *,
+    site: str,
+) -> pd.DataFrame:
+    """Load surface daily chlorophyll observations for one NBFSMN site."""
+
+    from .independent_validation_core import prepare_chlorophyll_observations
+
+    observations = prepare_chlorophyll_observations(path, years)
+    observations = observations.loc[observations["site"].astype(str).eq(str(site))].copy()
+    return (
+        observations.rename(columns={"date": "Date", "observation_value": "chlorophyll"})
+        .assign(Depth="Surface")[["Date", "Depth", "chlorophyll"]]
+        .sort_values("Date")
+        .reset_index(drop=True)
+    )
+
+
 def monthly_means_from_daily(daily: pd.DataFrame) -> pd.DataFrame:
     """Average daily values with equal weight per finite local calendar day."""
 
@@ -1139,7 +1171,7 @@ def plot_focus_station_timeseries(
     station_label: str,
     frequency: str,
 ) -> plt.Figure:
-    """Plot one run's surface/bottom physical, oxygen, pH, and nutrient series."""
+    """Plot one run's surface/bottom physical, oxygen, pH, and chlorophyll series."""
 
     if frequency not in {"daily", "monthly"}:
         raise ValueError("frequency must be 'daily' or 'monthly'")
@@ -1175,8 +1207,11 @@ def plot_focus_station_timeseries(
                     maximum_gap_days=45,
                     marker="o",
                 )
-            if variable in observation_layer:
-                valid = observation_layer[variable].notna()
+            valid = (
+                observation_layer[variable].notna()
+                if variable in observation_layer else pd.Series(False, index=observation_layer.index)
+            )
+            if valid.any():
                 ax.scatter(
                     observation_layer.loc[valid, date_column],
                     observation_layer.loc[valid, variable],

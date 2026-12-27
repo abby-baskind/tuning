@@ -150,6 +150,8 @@ def run_chlorophyll(
     run_files,
     model_stations: dict,
     output: Path,
+    *,
+    run_name: str = "",
 ) -> dict:
     """Run daily surface chlorophyll matching, metrics, and figures."""
 
@@ -198,7 +200,7 @@ def run_chlorophyll(
     write_dataframe(metrics, output / "tables/chlorophyll_metrics.csv")
 
     plot_chlorophyll_time_series(
-        matched, output / "figures/chlorophyll/time_series"
+        matched, output / "figures/chlorophyll/time_series", run_name=run_name
     )
     station_names = sorted(matched["site"].unique()) + ["All stations"]
     palette = matplotlib.colormaps["tab20"](np.linspace(0, 1, len(station_names)))
@@ -216,6 +218,7 @@ def run_chlorophyll(
             f"Surface chlorophyll target diagram — {period_title}",
             color_column="site",
             color_map=colors,
+            run_name=run_name,
         )
     return {
         "observation_count": len(observations),
@@ -229,6 +232,8 @@ def run_nbc(
     run_files,
     model_stations: dict,
     output: Path,
+    *,
+    run_name: str = "",
 ) -> dict:
     """Run NBC multi-variable time/depth matching, metrics, and figures."""
 
@@ -277,7 +282,7 @@ def run_nbc(
     )
     metrics = pd.concat([annual, pooled], ignore_index=True)
     write_dataframe(metrics, output / "tables/nbc_metrics.csv")
-    plot_nbc_time_series(matched, output / "figures/nbc/time_series")
+    plot_nbc_time_series(matched, output / "figures/nbc/time_series", run_name=run_name)
 
     marker_map = {"Exact only": "o", "Exact + proxy": "s"}
     for category in ("nutrient", "hydrography", "chlorophyll"):
@@ -298,6 +303,7 @@ def run_nbc(
                 f"NBC {category} target diagram — {period_title}",
                 color_column="variable_key",
                 color_map=VARIABLE_COLORS,
+                run_name=run_name,
                 marker_column="station_scope",
                 marker_map=marker_map,
                 color_labels={
@@ -349,6 +355,8 @@ def run_carbon(
     run_files,
     model_stations: dict,
     output: Path,
+    *,
+    run_name: str = "",
 ) -> dict:
     """Run the non-contemporaneous PLT DIC/TA seasonal plausibility check."""
 
@@ -397,6 +405,7 @@ def run_carbon(
         comparisons,
         output / "figures/dic_ta",
         int(config["time"]["carbon_window_days"]),
+        run_name=run_name,
     )
     return {
         "included_observational_analyte_count": len(observations),
@@ -455,15 +464,15 @@ def run_validation(
     component_results = {}
     if "chlorophyll" in components:
         component_results["chlorophyll"] = run_chlorophyll(
-            config, run_files, model_stations, output
+            config, run_files, model_stations, output, run_name=run_name
         )
     if "nbc" in components:
         component_results["nbc"] = run_nbc(
-            config, run_files, model_stations, output
+            config, run_files, model_stations, output, run_name=run_name
         )
     if "carbon" in components:
         component_results["carbon"] = run_carbon(
-            config, run_files, model_stations, output
+            config, run_files, model_stations, output, run_name=run_name
         )
 
     input_files = {}

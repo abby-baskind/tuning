@@ -1243,21 +1243,36 @@ def write_candidate_input_files(
         optics_path = output / f"bio_UMAINE15_sediment_optics_{run_name}.in"
         sediment_path = output / f"bio_UMAINE15_sedmodel_{run_name}.in"
         destinations.append((run_name, optics_path, sediment_path))
-    existing = [str(path) for _, first, second in destinations for path in (first, second) if path.exists()]
-    if existing and not overwrite:
+    conflicts: list[str] = []
+    for run_name, optics_path, sediment_path in destinations:
+        expected = (
+            (optics_path, optics_texts[run_name]),
+            (sediment_path, sediment_texts[run_name]),
+        )
+        conflicts.extend(
+            str(path)
+            for path, text in expected
+            if path.exists() and path.read_text() != text
+        )
+    if conflicts and not overwrite:
         raise FileExistsError(
-            "Candidate files already exist and overwrite is disabled: " + str(existing)
+            "Candidate files exist but differ from the expected immutable content: "
+            + str(conflicts)
         )
     output.mkdir(parents=True, exist_ok=True)
     records: list[dict[str, str]] = []
     for run_name, optics_path, sediment_path in destinations:
-        optics_path.write_text(optics_texts[run_name])
-        sediment_path.write_text(sediment_texts[run_name])
+        status = "already valid" if optics_path.exists() and sediment_path.exists() else "written"
+        if overwrite or not optics_path.exists():
+            optics_path.write_text(optics_texts[run_name])
+        if overwrite or not sediment_path.exists():
+            sediment_path.write_text(sediment_texts[run_name])
         records.append(
             {
                 "Run Name": run_name,
                 "Optics File": str(optics_path),
                 "Sediment File": str(sediment_path),
+                "Status": status,
             }
         )
     return pd.DataFrame(records)
@@ -1296,7 +1311,7 @@ def load_year_transition_plan(
     for column in ("Action", "Source Run", "Target Run", "Status"):
         plan[column] = plan[column].fillna("").astype(str).str.strip()
     plan["Action"] = plan["Action"].str.lower()
-    plan["Status"] = plan["Status"].str.lower()
+    plan["Status"] = plan["Status"].str.lower().replace({"input_written": "inputs_written"})
     for column in ("Source Year", "Target Year"):
         numeric = pd.to_numeric(plan[column], errors="coerce")
         if numeric.isna().any() or (numeric % 1 != 0).any():
@@ -1955,6 +1970,11 @@ def parse_prior_choices(row: Any) -> tuple[Any, ...]:
         if invalid:
             raise ValueError(f"Boolean choices must be True/False; got {invalid}")
         return tuple(mapping[choice.lower()] for choice in choices)
+    if parameter_type == "categorical":
+        try:
+            return tuple(float(choice) for choice in choices)
+        except ValueError:
+            pass
     return tuple(choices)
 
 
@@ -2385,15 +2405,17 @@ def parameter_confounding(
         for second in names[index + 1 :]:
             value = correlations.loc[first, second]
             if pd.notna(value) and abs(value) >= threshold:
+                paired_runs = int(numeric[[first, second]].dropna().shape[0])
                 rows.append(
                     {
                         "Parameter 1": first,
                         "Parameter 2": second,
                         "Spearman Correlation": float(value),
                         "Absolute Correlation": float(abs(value)),
+                        "Paired Runs": paired_runs,
                     }
                 )
-    return pd.DataFrame(rows).sort_values("Absolute Correlation", ascending=False).reset_index(drop=True) if rows else pd.DataFrame(columns=["Parameter 1", "Parameter 2", "Spearman Correlation", "Absolute Correlation"])
+    return pd.DataFrame(rows).sort_values("Absolute Correlation", ascending=False).reset_index(drop=True) if rows else pd.DataFrame(columns=["Parameter 1", "Parameter 2", "Spearman Correlation", "Absolute Correlation", "Paired Runs"])
 
 
 def cross_validated_mixed_importance(
@@ -2799,6 +2821,7 @@ def import_historical_multiobjective_trials(
     station_date_column: str = "Station Run Date",
     previous_optimizer_prefix: str = "OPTUNA_",
     numeric_import_policy: str = "candidate_bounds",
+    categorical_import_policy: str = "strict",
     origin_prefixes: Mapping[str, str] | None = None,
     trial_user_attr_columns: Sequence[str] = (),
     constraints_user_attr_key: str | None = None,
@@ -2808,7 +2831,11 @@ def import_historical_multiobjective_trials(
     ``candidate_bounds`` requires archive values to lie within the future search
     bounds. ``observed_support`` represents imported numeric values on a wider,
     shared distribution while leaving future candidate suggestions constrained
-    by ``numeric_bounds``.
+    by ``numeric_bounds``. ``compatible_only`` retains rows with historical
+    categorical values outside the candidate choices, records those values as
+    metadata, and omits only the incompatible categorical parameter from that
+    frozen trial. Future suggestions remain restricted to the configured
+    choices.
     """
 
     import optuna
@@ -2819,6 +2846,12 @@ def import_historical_multiobjective_trials(
     if numeric_import_policy not in valid_policies:
         raise ValueError(
             f"numeric_import_policy must be one of {sorted(valid_policies)}"
+        )
+    valid_categorical_policies = {"strict", "compatible_only"}
+    if categorical_import_policy not in valid_categorical_policies:
+        raise ValueError(
+            "categorical_import_policy must be one of "
+            f"{sorted(valid_categorical_policies)}"
         )
     support = historical_numeric_support_table(frame, numeric_bounds).set_index("Parameter")
     distributions: dict[str, Any] = {
@@ -2863,12 +2896,28 @@ def import_historical_multiobjective_trials(
             status = "missing objective"
         elif numeric_import_policy == "candidate_bounds" and candidate_bound_violations:
             status = "outside configured bounds"
-        elif any(row[parameter] not in choices for parameter, choices in categorical_choices.items()):
+        elif (
+            categorical_import_policy == "strict"
+            and any(
+                row[parameter] not in choices
+                for parameter, choices in categorical_choices.items()
+            )
+        ):
             status = "unknown category"
 
         if status == "eligible":
             params = {parameter: float(row[parameter]) for parameter in numeric_bounds}
-            params.update({parameter: row[parameter] for parameter in categorical_choices})
+            compatible_categories = {
+                parameter: row[parameter]
+                for parameter, choices in categorical_choices.items()
+                if row[parameter] in choices
+            }
+            params.update(compatible_categories)
+            trial_distributions = {
+                parameter: distribution
+                for parameter, distribution in distributions.items()
+                if parameter in params
+            }
             station_date = row.get(station_date_column, pd.NaT)
             station_date_text = (
                 pd.Timestamp(station_date).date().isoformat() if pd.notna(station_date) else None
@@ -2899,6 +2948,13 @@ def import_historical_multiobjective_trials(
                 "Model Year": int(model_year) if np.isfinite(model_year) else None,
                 "Imported UTC": imported_utc,
             }
+            incompatible_categories = {
+                parameter: _json_safe_user_attr(row[parameter])
+                for parameter, choices in categorical_choices.items()
+                if row[parameter] not in choices
+            }
+            if incompatible_categories:
+                user_attrs["Historical Incompatible Categories"] = incompatible_categories
             for column in trial_user_attr_columns:
                 user_attrs[str(column)] = _json_safe_user_attr(row.get(column))
             system_attrs: dict[str, Any] = {}
@@ -2914,7 +2970,7 @@ def import_historical_multiobjective_trials(
                 ]
             trial = optuna.trial.create_trial(
                 params=params,
-                distributions=distributions,
+                distributions=trial_distributions,
                 values=[float(row[objective_columns[0]]), float(row[objective_columns[1]])],
                 state=optuna.trial.TrialState.COMPLETE,
                 user_attrs=user_attrs,
@@ -2943,6 +2999,8 @@ def ask_candidate_trials(
     run_name_prefix: str,
     objective_version: str,
     run_name_suffix: str = "",
+    run_number_width: int = 0,
+    include_trial_metadata: bool = False,
     trial_user_attrs: Mapping[str, Any] | None = None,
     origin: str = "Multi-objective TPE",
 ) -> pd.DataFrame:
@@ -2955,10 +3013,29 @@ def ask_candidate_trials(
         raise ValueError(
             f"Cannot generate a new batch while {len(running)} trial(s) remain RUNNING."
         )
+    next_run_number: int | None = None
+    if run_number_width:
+        pattern = re.compile(
+            rf"^{re.escape(run_name_prefix)}(\d+){re.escape(run_name_suffix)}$"
+        )
+        prior_numbers = []
+        for prior_trial in study.trials:
+            prior_name = str(prior_trial.user_attrs.get("Run Name", ""))
+            match = pattern.match(prior_name)
+            if match:
+                prior_numbers.append(int(match.group(1)))
+        next_run_number = max(prior_numbers, default=0) + 1
     rows: list[dict[str, Any]] = []
     for _ in range(int(count)):
         trial = study.ask()
-        run_name = f"{run_name_prefix}{trial.number}{run_name_suffix}"
+        if next_run_number is None:
+            run_name = f"{run_name_prefix}{trial.number}{run_name_suffix}"
+        else:
+            run_name = (
+                f"{run_name_prefix}{next_run_number:0{run_number_width}d}"
+                f"{run_name_suffix}"
+            )
+            next_run_number += 1
         trial.set_user_attr("Run Name", run_name)
         # Preserve provenance attached to an explicitly queued trial.  Ordinary
         # sampler-created trials have no Origin and retain the supplied default.
@@ -2977,7 +3054,19 @@ def ask_candidate_trials(
                 for parameter, choices in categorical_choices.items()
             }
         )
-        rows.append({"Run Name": run_name, "Trial Number": trial.number, **params})
+        row = {
+            "Run Name": run_name,
+            "Trial Number": trial.number,
+            **params,
+        }
+        if include_trial_metadata:
+            row.update({
+                "Opening Trial Key": trial.user_attrs.get("Opening Trial Key"),
+                "Opening Trial Purpose": trial.user_attrs.get("Opening Trial Purpose"),
+                "Opening Trial Source Run": trial.user_attrs.get("Opening Trial Source Run"),
+                "Fixed Parameter Overrides": trial.user_attrs.get("Fixed Parameter Overrides", {}),
+            })
+        rows.append(row)
     return pd.DataFrame(rows)
 
 
@@ -3010,18 +3099,21 @@ def build_complete_candidate_summary(
     if candidates["Trial Number"].duplicated().any():
         raise ValueError("Candidate trial numbers must be unique")
 
-    summary = candidates.copy()
-    active_parameters = [
-        column for column in candidates.columns
-        if column not in {"Run Name", "Trial Number"}
-    ]
+    summary = apply_candidate_fixed_overrides(candidates)
+    active_set = set(
+        priors.loc[priors["decision"].eq("active"), "parameter"].astype(str)
+    )
+    active_parameters = [column for column in candidates.columns if column in active_set]
     resolved_fixed = {
         str(parameter): value
         for parameter, value in fixed_values.items()
         if parameter not in active_parameters
     }
     for parameter, value in sorted(resolved_fixed.items()):
-        summary[parameter] = value
+        if parameter in summary:
+            summary[parameter] = summary[parameter].where(summary[parameter].notna(), value)
+        else:
+            summary[parameter] = value
 
     generated_utc = utc_now_text()
     priors_path = Path(parameter_priors_file)
@@ -3064,6 +3156,29 @@ def build_complete_candidate_summary(
     summary["Applicable Conditional Parameters"] = applicable_text
     summary["Inactive Conditional Parameters"] = inactive_text
     return summary
+
+
+def apply_candidate_fixed_overrides(
+    candidates: pd.DataFrame,
+    *,
+    override_column: str = "Fixed Parameter Overrides",
+) -> pd.DataFrame:
+    """Apply documented per-trial fixed-value exceptions to candidate rows."""
+
+    result = candidates.copy()
+    if override_column not in result:
+        return result
+    for index, raw in result[override_column].items():
+        if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+            continue
+        overrides = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(overrides, Mapping):
+            raise ValueError(
+                f"{override_column} must contain mappings; got {type(overrides).__name__}"
+            )
+        for parameter, value in overrides.items():
+            result.at[index, str(parameter)] = value
+    return result
 
 
 def append_candidate_summary(

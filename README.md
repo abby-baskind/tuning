@@ -17,8 +17,10 @@ against those local archives.
 |---|---|---|
 | Multi-objective biological tuning | `notebooks/tuning/CandidateParameterSetsBio_MultiObjectiveTPE.ipynb` | `roms_tuning/candidate_parameter_utils.py`, `config/parameter_priors.csv`, `docs/MULTIOBJECTIVE_TPE_GUIDE.md` |
 | Canonical biological objective audit | `scripts/canonical_mo_bio.py` | `config/canonical_mo_bio_components_no3.csv`, `config/canonical_no3_guardrails.toml`, `docs/CANONICAL_MO_BIO_GUIDE.md` |
-| Canonical multi-objective biological tuning | `notebooks/tuning/CandidateParameterSetsBio_Canonical.ipynb` | `roms_tuning/canonical_mo_bio.py`, `config/canonical_parameter_priors_nit.csv` |
+| Canonical multi-objective biological tuning | `notebooks/tuning/CandidateParameterSetsBio_Canonical.ipynb` | `roms_tuning/canonical_mo_bio.py`, `config/canonical_parameter_priors_cbn.csv` |
 | Canonical nitrogen GP tuning | `notebooks/tuning/CandidateParameterSetsBio_Canonical_GP.ipynb` | `roms_tuning/canonical_gp_rescue.py`, `docs/GP_CANONICAL_RESCUE_GUIDE.md` |
+| Continuation review and ranking of what to run next | `notebooks/tuning/MOBIOContinuations.ipynb` | `roms_tuning/continuation_candidates.py`, `roms_tuning/parameter_groups.py`, `records/restart_files_on_drive.csv` |
+| Trials combining D13 and C6CHL_0607 | `notebooks/tuning/D13xC6CHLTrials.ipynb` | `roms_tuning/parameter_swap.py`, `roms_tuning/parameter_groups.py` |
 | Constrained physical tuning | `notebooks/tuning/CandidateParameterSetsPhysical.ipynb` | `roms_tuning/physical_candidate_utils.py`, `config/physical_tuning_spec.toml` |
 | Cost calculation | `notebooks/evaluation/cost_function_v2.ipynb` | `scripts/run_cost_batch.sh`, `config/cost_runs.csv`, `records/cost_analysis_history.csv` |
 | Multi-year model skill | `notebooks/evaluation/OPTUNA_66_skill_analysis.ipynb` | `roms_tuning/model_skill_metrics.py`, `config/skill_priority_weights.csv` |

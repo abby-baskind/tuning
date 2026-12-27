@@ -65,7 +65,13 @@ def _metric_text(metrics: Mapping[str, object], units: str) -> str:
     )
 
 
-def plot_chlorophyll_time_series(matched: pd.DataFrame, output_directory: Path) -> None:
+def _run_title(title: str, run_name: str) -> str:
+    return f"{run_name} — {title}" if run_name else title
+
+
+def plot_chlorophyll_time_series(
+    matched: pd.DataFrame, output_directory: Path, *, run_name: str = ""
+) -> None:
     """Plot the full run-family chlorophyll record for every site in one figure."""
 
     sites = sorted(matched["site"].unique())
@@ -138,7 +144,10 @@ def plot_chlorophyll_time_series(matched: pd.DataFrame, output_directory: Path) 
             frameon=False,
         )
     fig.supxlabel("Local calendar date")
-    fig.suptitle("Daily surface chlorophyll validation — all sites and years", y=0.998)
+    fig.suptitle(
+        _run_title("Daily surface chlorophyll validation — all sites and years", run_name),
+        y=0.998,
+    )
     fig.tight_layout(rect=(0, 0, 1, 0.975))
     _save_figure(fig, output_directory / "chlorophyll_time_series_all_sites")
 
@@ -169,6 +178,8 @@ def plot_target_diagram(
     marker_column: str | None = None,
     marker_map: Mapping[str, str] | None = None,
     color_labels: Mapping[str, str] | None = None,
+    *,
+    run_name: str = "",
 ) -> None:
     """Plot normalized Jolliff target statistics and dimensional skill statistics."""
 
@@ -183,8 +194,28 @@ def plot_target_diagram(
     )
     limit = _target_limits(data)
     for radius in np.arange(0.5, limit + 0.01, 0.5):
-        circle = plt.Circle((0, 0), radius, fill=False, color="#BBBBBB", linewidth=0.6, alpha=0.6)
+        is_unit_nrmse = np.isclose(radius, 1.0)
+        circle = plt.Circle(
+            (0, 0),
+            radius,
+            fill=False,
+            color="#444444" if is_unit_nrmse else "#BBBBBB",
+            linewidth=1.8 if is_unit_nrmse else 0.6,
+            alpha=0.95 if is_unit_nrmse else 0.6,
+            zorder=2 if is_unit_nrmse else 1,
+        )
         axis.add_patch(circle)
+    axis.annotate(
+        "nRMSE = 1",
+        xy=(0.0, 1.0),
+        xytext=(6, 6),
+        textcoords="offset points",
+        fontsize=8,
+        fontweight="bold",
+        color="#333333",
+        bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "none", "pad": 1.5},
+        zorder=4,
+    )
     for _, row in data.iterrows():
         color = color_map.get(str(row[color_column]), "#666666")
         marker = "o"
@@ -217,7 +248,7 @@ def plot_target_diagram(
     axis.set_aspect("equal", adjustable="box")
     axis.set_xlabel("Signed normalized centered RMSE\n(negative = model variability too low)")
     axis.set_ylabel("Normalized bias")
-    axis.set_title(title)
+    axis.set_title(_run_title(title, run_name))
     axis.grid(alpha=0.15)
 
     color_handles = [
@@ -310,7 +341,9 @@ def chlorophyll_target_points(matched: pd.DataFrame, period: str) -> pd.DataFram
     return pd.DataFrame(rows)
 
 
-def plot_nbc_time_series(matched: pd.DataFrame, output_directory: Path) -> None:
+def plot_nbc_time_series(
+    matched: pd.DataFrame, output_directory: Path, *, run_name: str = ""
+) -> None:
     """Plot each NBC variable across all stations and model years in one figure."""
 
     for variable_key, variable_data in matched.groupby("variable_key", sort=True):
@@ -374,7 +407,7 @@ def plot_nbc_time_series(matched: pd.DataFrame, output_directory: Path) -> None:
         axes.ravel()[0].legend(fontsize=7, loc="upper right")
         label = variable_data["variable_label"].iloc[0]
         fig.supxlabel("Eastern local collection time")
-        fig.suptitle(f"NBC {label} — all stations and years")
+        fig.suptitle(_run_title(f"NBC {label} — all stations and years", run_name))
         fig.tight_layout(rect=(0, 0, 1, 0.97))
         _save_figure(
             fig,
@@ -456,6 +489,8 @@ def plot_carbon_seasonal_time_series(
     comparisons: pd.DataFrame,
     output_directory: Path,
     window_days: int,
+    *,
+    run_name: str = "",
 ) -> None:
     """Plot PLT DIC/TA observations over earlier 07:30 model seasonal cycles."""
 
@@ -548,10 +583,11 @@ def plot_carbon_seasonal_time_series(
         axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%b"))
         axes[-1].set_xlabel("Seasonal calendar date")
         variable_label = variable_key.upper()
-        fig.suptitle(
+        title = (
             f"PLT {variable_label}: recent observations and earlier model seasonality\n"
             f"Model sampled at 07:30 local; comparisons use ±{window_days} days"
         )
+        fig.suptitle(_run_title(title, run_name))
         fig.tight_layout()
         _save_figure(fig, output_directory / f"plt_{variable_key}_seasonal_time_series")
 

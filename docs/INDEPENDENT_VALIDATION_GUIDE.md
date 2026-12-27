@@ -70,7 +70,9 @@ Model `mg chlorophyll m-3` and observed `µg L-1` are numerically equivalent.
 Only raw chlorophyll is analyzed; no log transformation is applied. One
 multi-panel time-series PNG contains all stations and years. Annual/pooled
 Jolliff target diagrams include a table of sample count, dimensional bias,
-RMSE, and correlation for every point.
+RMSE, and correlation for every point. The emphasized unit circle marks
+`nRMSE = 1`; points inside it have `nRMSE < 1`, and points outside it have
+`nRMSE > 1`.
 
 ## NBC discrete samples
 

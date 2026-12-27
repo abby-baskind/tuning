@@ -120,6 +120,26 @@ class TuningUpdateTests(unittest.TestCase):
         self.assertEqual(january["oxygen"], 2.0)
         self.assertEqual(january["oxygen_day_count"], 1)
 
+    def test_focus_chlorophyll_observations_filter_site_and_year(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "chlorophyll.csv"
+            pd.DataFrame({
+                "date": ["2005-06-01", "2005-06-01", "2008-06-01"],
+                "site": ["GB", "BR", "GB"],
+                "Chl [ug/l]": [4.5, 8.0, 2.0],
+                "Lat": [41.6, 41.7, 41.6],
+                "Lon": [-71.4, -71.3, -71.4],
+            }).to_csv(path, index=False)
+
+            result = update.load_focus_chlorophyll_observations(
+                path, [2005], site="GB"
+            )
+
+            self.assertEqual(result.columns.tolist(), ["Date", "Depth", "chlorophyll"])
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result.at[0, "Depth"], "Surface")
+            self.assertEqual(result.at[0, "chlorophyll"], 4.5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,11 @@
+run_name,recipe,experiment_membership,bdenit,wsp,Chl2cs1_m,Chl2cs2_m,rationale
+O66X_REPRO,optuna66_reproduction,bridge|chlorophyll,7.16146577690652,0.4,0.02,0.04,Reproduce the known OPTUNA_66 parameter configuration under the current model code
+O66X_BD3_W01,bridge_low_bdenit_low_wsp,bridge,3.0,0.1,0.02,0.04,Low-bdenit and low-wsp bridge corner with OPTUNA_66 chlorophyll ratios
+O66X_BD716_W01,bridge_high_bdenit_low_wsp,bridge,7.16146577690652,0.1,0.02,0.04,Isolate the high-bdenit effect at low wsp
+O66X_BD3_W04,bridge_low_bdenit_high_wsp,bridge,3.0,0.4,0.02,0.04,Isolate the high-wsp effect at low bdenit
+O66X_CHL_CURRENT,chlorophyll_current_symmetric,chlorophyll,7.16146577690652,0.4,0.02675,0.02675,Test the current symmetric Feng chlorophyll ratios on the OPTUNA_66 bridge background
+O66X_CHL_REVERSE,chlorophyll_optuna66_reversed,chlorophyll,7.16146577690652,0.4,0.04,0.02,Reverse the OPTUNA_66 functional-group assignment
+O66X_CHL_LOW,chlorophyll_data_low_symmetric,chlorophyll,7.16146577690652,0.4,0.01,0.01,Test the symmetric observationally informed upper Chl-to-C value
+O66X_CHL_LOW12,chlorophyll_data_low_group1,chlorophyll,7.16146577690652,0.4,0.004,0.01,Test lower group-1 Chl-to-C with group 2 at the observationally informed upper value
+O66X_CHL_LOW21,chlorophyll_data_low_group2,chlorophyll,7.16146577690652,0.4,0.01,0.004,Reverse the data-informed asymmetric assignment
+O66X_CURRENT,current_target_reference,reference,3.0,0.1,0.02675,0.02675,Connect the current bdenit wsp and chlorophyll choices to the OPTUNA_66 parameter anchor
